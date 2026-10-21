@@ -3,83 +3,319 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Stroke — CRM Outreach Dashboard</title>
-  <meta name="description" content="Sign in with Google, upload a CSV, preview personalized emails, and send bulk outreach — each user sends from their own Gmail." />
+  <title>Stroke — Personal outreach, sent from your own Gmail</title>
+  <meta name="description" content="Upload a CSV, write one email, and send hundreds of personal ones from your own Gmail — with follow-ups that stop the moment someone replies." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600;700&family=Shippori+Mincho+B1:wght@700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
-
-  <!-- Google Identity Services -->
-  <script src="https://accounts.google.com/gsi/client" async></script>
+  <script>
+    // Pick landing vs dashboard before first paint; script.js confirms once it has parsed the session.
+    if (document.cookie.indexOf('stroke_token=') !== -1 || /[?&]token=/.test(location.search)) {
+      document.documentElement.classList.add('signed-in');
+    }
+  </script>
 </head>
 <body>
 
-  <!-- ───── Ambient background blobs ───── -->
-  <div class="bg-blob blob-1"></div>
-  <div class="bg-blob blob-2"></div>
-  <div class="bg-blob blob-3"></div>
+  <!-- ════════════════════════════════════════════
+       LANDING (signed out)
+       ════════════════════════════════════════════ -->
+  <div id="landing">
 
-  <div id="app">
-
-    <!-- ═══════ Header ═══════ -->
-    <header class="topbar">
-      <div class="topbar-brand" style="display:flex; align-items:center;">
-        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-        <span class="logo-text">Stroke</span>
-        <span id="bg-worker-status" style="display:none; margin-left: 15px; font-size: 0.8rem; opacity: 0.8; cursor: help;" title="Active: Checking background queue every 60s for scheduled and follow-up emails">
-          <span style="display:inline-block; width:8px; height:8px; background:var(--primary); border-radius:50%; margin-right:5px; animation: pulse 2s infinite;"></span>
-          Auto-worker
-        </span>
+    <header class="site-nav">
+      <a class="brand" href="#top" aria-label="Stroke home">
+        <span class="hanko" aria-hidden="true">一筆</span>
+        <span class="brand-word">Stroke</span>
+      </a>
+      <nav class="site-links" aria-label="Sections">
+        <a href="#features">Features</a>
+        <a href="#how">How it works</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="site-actions">
+        <button class="btn btn-ghost btn-sm" type="button" data-signin>Sign in</button>
+        <a class="btn btn-primary btn-sm" href="#pricing">Buy now</a>
       </div>
-      <p class="topbar-tagline">Sign in with your Google account, upload a CSV, and send personalized bulk outreach from <strong>your own Gmail</strong>.</p>
     </header>
 
-    <!-- ═══════ Step 1 — Sign In ═══════ -->
-    <section class="card glass" id="auth-section">
-      <div class="card-header">
-        <span class="step-badge">1</span>
-        <h2>Sign In With Google</h2>
-      </div>
+    <main id="top">
 
-      <div id="signed-out-view">
-        <p class="auth-desc">Sign in with your Google account to send emails directly from your Gmail. Your data stays in your browser — nothing is stored on any server.</p>
-
-        <button class="btn btn-primary" id="btn-signin" type="button" style="display:inline-flex;text-decoration:none;">
-          <svg viewBox="0 0 24 24" width="18" height="18"><path fill="#fff" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1z"/><path fill="#fff" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#fff" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#fff" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
-          Sign In with Google
-        </button>
-      </div>
-
-      <div id="signed-in-view" style="display:none">
-        <div class="user-pill">
-          <img id="user-avatar" src="" alt="avatar" class="avatar" />
-          <div>
-            <div style="display:flex; align-items:center;">
-              <strong id="user-name"></strong>
-              <button class="icon-btn btn-sm" id="btn-edit-name" title="Change Sender Name" style="margin-left:8px; font-size:12px; padding:2px; height:auto; border:none; background:transparent;">✏️</button>
-            </div>
-            <span id="user-email" class="user-email-text"></span>
+      <!-- Hero -->
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="dot"></span> Mail merge for Gmail, done properly</p>
+          <h1 class="hero-title"><span class="nowrap">Outreach that lands,</span><br /><em>rain or shine.</em></h1>
+          <p class="hero-sub">Write one email. Stroke turns it into hundreds of personal ones, sends them from <strong>your own Gmail</strong>, and follows up on its own — stopping the moment someone replies.</p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary btn-lg" href="#pricing">
+              Buy now
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+            <button class="btn btn-ghost btn-lg" type="button" data-signin>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1zM12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23zM5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62zM12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+              Start free with Google
+            </button>
           </div>
-          <button class="btn btn-ghost btn-sm" id="btn-signout">Sign Out</button>
+          <p class="hero-note">Free plan available · No card needed to try it</p>
         </div>
-      </div>
-    </section>
 
-    <!-- ═══════ Step 2 — Config ═══════ -->
-    <section class="card glass" id="config-section">
+        <figure class="hero-art postcard" aria-hidden="true">
+          <svg class="hero-svg" viewBox="0 0 400 600" xmlns="http://www.w3.org/2000/svg">
+            <!-- umbrella -->
+            <g transform="translate(200 230) scale(1.18) translate(-200 -230) rotate(-16 200 230)">
+              <rect x="194" y="88" width="9" height="30" rx="2" fill="#F2CC5B" />
+              <path d="M38 232 C 48 96 352 96 362 232 Z" fill="#F2CC5B" />
+              <path d="M38 232 C 110 170 290 170 362 232 Q 322 214 281 232 Q 241 214 200 232 Q 159 214 119 232 Q 79 214 38 232 Z" fill="#89B1B5" />
+              <path d="M110 152 l 22 -6 M 250 140 l 26 10" stroke="#89B1B5" stroke-width="7" stroke-linecap="round" />
+              <path d="M38 232 Q 79 214 119 232 Q 159 214 200 232 Q 241 214 281 232 Q 322 214 362 232" fill="none" stroke="#F5ECD9" stroke-width="3" />
+              <path d="M203 232 L 203 470 Q 203 492 182 492" fill="none" stroke="#6E1F12" stroke-width="7" stroke-linecap="round" />
+            </g>
+            <!-- letters, sheltered -->
+            <g transform="rotate(-6 210 420)">
+              <rect x="128" y="370" width="190" height="124" rx="4" fill="#6E1F12" transform="translate(7 7)" />
+              <rect x="128" y="370" width="190" height="124" rx="4" fill="#89B1B5" />
+              <path d="M128 374 L 223 440 L 318 374" fill="none" stroke="#F5ECD9" stroke-width="5" stroke-linejoin="round" />
+            </g>
+            <g transform="rotate(5 230 360)">
+              <rect x="150" y="300" width="170" height="108" rx="4" fill="#6E1F12" transform="translate(7 7)" />
+              <rect x="150" y="300" width="170" height="108" rx="4" fill="#F2CC5B" />
+              <path d="M150 304 L 235 362 L 320 304" fill="none" stroke="#E2461F" stroke-width="5" stroke-linejoin="round" />
+              <circle cx="235" cy="362" r="15" fill="#E2461F" />
+              <text x="235" y="368" text-anchor="middle" font-family="Shippori Mincho B1, serif" font-weight="800" font-size="17" fill="#F5ECD9">一</text>
+            </g>
+            <!-- ground stroke -->
+            <path d="M262 560 L 400 520" stroke="#6E1F12" stroke-width="6" stroke-linecap="round" />
+          </svg>
+          <figcaption class="postcard-imprint">ストローク社發行</figcaption>
+        </figure>
+      </section>
+
+      <!-- Works-with strip -->
+      <section class="works-with" aria-label="Integrations">
+        <span>Works with</span>
+        <strong>Gmail</strong><i>·</i><strong>Google Sheets</strong><i>·</i><strong>Google Docs</strong><i>·</i><strong>any CSV</strong>
+      </section>
+
+      <!-- Features -->
+      <section class="section" id="features">
+        <div class="section-head">
+          <span class="section-kanji" aria-hidden="true">特長</span>
+          <h2>Everything a good cold email needs. Nothing it doesn't.</h2>
+        </div>
+        <div class="feature-grid">
+          <article class="feature tile-teal">
+            <span class="feature-num" aria-hidden="true">01</span>
+            <h3>Personal, at scale</h3>
+            <p>Every CSV column becomes a <code>{{variable}}</code>. Flip through a live preview of each recipient before a single email goes out.</p>
+          </article>
+          <article class="feature tile-mustard">
+            <span class="feature-num" aria-hidden="true">02</span>
+            <h3>Follow-ups that know when to stop</h3>
+            <p>Queue up to ten follow-ups in the same Gmail thread. The moment someone replies, the rest are cancelled for them.</p>
+          </article>
+          <article class="feature tile-vermilion">
+            <span class="feature-num" aria-hidden="true">03</span>
+            <h3>Lands in their morning</h3>
+            <p>Schedule by each recipient's own timezone, worked out from a location column in your sheet. Tokyo gets 11 AM Tokyo time.</p>
+          </article>
+          <article class="feature tile-paper">
+            <span class="feature-num" aria-hidden="true">04</span>
+            <h3>From you, not a robot</h3>
+            <p>Emails go out from your Gmail with your name and signature. Pause, edit or cancel any single recipient, any time.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- How it works -->
+      <section class="section how" id="how">
+        <div class="section-head">
+          <span class="section-kanji" aria-hidden="true">手順</span>
+          <h2>Three steps. About four minutes.</h2>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-kanji" aria-hidden="true">一</span>
+            <h3>Drop in a CSV</h3>
+            <p>Names, companies, cities — whatever you have. Columns are detected automatically.</p>
+          </li>
+          <li>
+            <span class="step-kanji" aria-hidden="true">二</span>
+            <h3>Write it once</h3>
+            <p>Draft in a real editor, add your signature, and plan the follow-ups.</p>
+          </li>
+          <li>
+            <span class="step-kanji" aria-hidden="true">三</span>
+            <h3>Send or schedule</h3>
+            <p>Hit send now or pick a time. Stroke keeps sending even after you close the tab.</p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Pricing: the paid offering -->
+      <section class="section pricing" id="pricing">
+        <div class="section-head">
+          <span class="section-kanji" aria-hidden="true">料金</span>
+          <h2>Pick a plan. Buy now, send today.</h2>
+          <div class="billing-toggle" role="radiogroup" aria-label="Billing period">
+            <button type="button" role="radio" aria-checked="true" data-cycle="monthly">Monthly</button>
+            <button type="button" role="radio" aria-checked="false" data-cycle="yearly">Yearly <span class="save-tag">2 months free</span></button>
+          </div>
+        </div>
+
+        <div class="plan-grid">
+          <article class="plan" data-plan="starter">
+            <h3>Starter</h3>
+            <p class="plan-tagline">For trying it on a real list.</p>
+            <p class="plan-price"><span class="amount" data-price-for="starter">$0</span><span class="per">forever</span></p>
+            <ul class="plan-features">
+              <li>Up to 50 recipients per campaign</li>
+              <li>1 follow-up step</li>
+              <li>Live preview &amp; variables</li>
+              <li>Sends from your Gmail</li>
+            </ul>
+            <button class="btn btn-ghost btn-block" type="button" data-signin>Start free</button>
+          </article>
+
+          <article class="plan plan-featured" data-plan="pro">
+            <span class="plan-badge">Most popular</span>
+            <h3>Pro</h3>
+            <p class="plan-tagline">For founders, recruiters and job hunters.</p>
+            <p class="plan-price"><span class="amount" data-price-for="pro">$19</span><span class="per" data-per-for="pro">/ month</span></p>
+            <ul class="plan-features">
+              <li>Unlimited campaigns &amp; recipients*</li>
+              <li>Up to 10 threaded follow-ups</li>
+              <li>Recipient-timezone scheduling</li>
+              <li>Stops automatically on reply</li>
+              <li>Templates, signatures &amp; Sheets backup</li>
+            </ul>
+            <button class="btn btn-primary btn-block" type="button" data-buy="pro">Buy Pro</button>
+          </article>
+
+          <article class="plan" data-plan="team">
+            <h3>Team</h3>
+            <p class="plan-tagline">For small sales &amp; outreach teams.</p>
+            <p class="plan-price"><span class="amount" data-price-for="team">$49</span><span class="per" data-per-for="team">/ month</span></p>
+            <ul class="plan-features">
+              <li>Everything in Pro</li>
+              <li>5 seats included</li>
+              <li>Shared templates &amp; signatures</li>
+              <li>Priority support</li>
+            </ul>
+            <button class="btn btn-ink btn-block" type="button" data-buy="team">Buy Team</button>
+          </article>
+        </div>
+        <p class="plan-footnote">*Sending is still subject to Gmail's own daily limits (about 500 a day for personal accounts, 2,000 for Google Workspace).</p>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section faq" id="faq">
+        <div class="section-head">
+          <span class="section-kanji" aria-hidden="true">質問</span>
+          <h2>Questions, answered.</h2>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>Do emails really come from my address?</summary>
+            <p>Yes. You sign in with Google and Stroke sends through the Gmail API as you, so replies land in your normal inbox and every email shows up in your Sent folder.</p>
+          </details>
+          <details>
+            <summary>What happens when someone replies?</summary>
+            <p>Before each follow-up goes out, Stroke checks the thread. If the recipient has replied, their remaining follow-ups are skipped. Auto-replies and out-of-office messages don't count.</p>
+          </details>
+          <details>
+            <summary>Do I have to keep the tab open?</summary>
+            <p>No. Scheduled emails and follow-ups are sent from our servers, so you can close your laptop.</p>
+          </details>
+          <details>
+            <summary>Can I try it before I buy?</summary>
+            <p>Yes. The Starter plan is free, so you can run a real campaign before you upgrade.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- Closing CTA -->
+      <section class="closer postcard">
+        <div class="closer-inner">
+          <h2>Your next 500 emails won't write themselves.<br /><em>Well — actually, they will.</em></h2>
+          <div class="hero-ctas">
+            <a class="btn btn-mustard btn-lg" href="#pricing">Buy now</a>
+            <button class="btn btn-ghost-light btn-lg" type="button" data-signin>Try it free</button>
+          </div>
+        </div>
+        <span class="postcard-imprint" aria-hidden="true">一筆入魂</span>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <a class="brand" href="#top"><span class="hanko" aria-hidden="true">一筆</span><span class="brand-word">Stroke</span></a>
+      <p>© 2026 Stroke. Personal outreach, sent from your own Gmail.</p>
+      <nav aria-label="Footer"><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><button type="button" class="link-btn" data-signin>Sign in</button></nav>
+    </footer>
+  </div><!-- /landing -->
+
+
+  <!-- ════════════════════════════════════════════
+       DASHBOARD (signed in)
+       ════════════════════════════════════════════ -->
+  <div id="app">
+
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="hanko" aria-hidden="true">一筆</span>
+        <span class="brand-word">Stroke</span>
+        <span id="bg-worker-status" class="worker-pill" style="display:none;" title="Active: checking the queue every 60s for scheduled and follow-up emails">
+          <span class="pulse-dot"></span> Auto-worker
+        </span>
+      </div>
+
+      <div class="topbar-right">
+        <button class="btn btn-mustard btn-sm" type="button" data-buy="pro">Upgrade</button>
+
+        <!-- Session (IDs used by script.js) -->
+        <section id="auth-section">
+          <div id="signed-out-view">
+            <button class="btn btn-primary btn-sm" id="btn-signin" type="button">Sign in with Google</button>
+          </div>
+          <div id="signed-in-view" style="display:none">
+            <div class="user-pill">
+              <img id="user-avatar" src="" alt="" class="avatar" />
+              <div class="user-meta">
+                <div class="user-name-row">
+                  <strong id="user-name"></strong>
+                  <button class="icon-btn icon-btn-bare" id="btn-edit-name" type="button" title="Change sender name" aria-label="Change sender name">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  </button>
+                </div>
+                <span id="user-email" class="user-email-text"></span>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-signout" type="button">Sign out</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </header>
+
+    <div class="dash-hello">
+      <h1>New campaign</h1>
+      <p>Configure, write, preview, then send now or schedule for later. Everything below is sent from your own Gmail.</p>
+    </div>
+
+    <!-- ═══════ Step 1 — Config ═══════ -->
+    <section class="card" id="config-section">
       <div class="card-header">
-        <span class="step-badge">2</span>
-        <h2>Configure Campaign</h2>
+        <span class="step-badge">一</span>
+        <h2>Configure campaign</h2>
       </div>
 
       <div class="field">
         <label for="action-select">Action</label>
         <div class="select-wrap">
           <select id="action-select">
-            <option value="bulkSend">📨  Bulk Send (Initial Blast)</option>
-            <option value="threadedFollowup">🔗  Threaded Follow-up</option>
-            <option value="checkReplies">🔍  Check Replies</option>
+            <option value="bulkSend">Bulk send (initial blast)</option>
+            <option value="threadedFollowup">Threaded follow-up</option>
+            <option value="checkReplies">Check replies</option>
           </select>
         </div>
       </div>
@@ -90,26 +326,25 @@
           <input type="number" id="followup-count" min="0" max="10" value="0" />
         </div>
         <div id="followup-list" class="followup-list"></div>
-        <p class="followup-help" id="followup-help-bulk">Follow-ups will be auto-scheduled after each initial email is sent successfully. Set to 0 for no follow-ups.</p>
-        <p class="followup-help" id="followup-help-threaded" style="display:none">Upload the send log CSV with <code>threadId</code> and <code>rfcMessageId</code>. Each follow-up uses the same thread automatically.</p>
+        <p class="followup-help" id="followup-help-bulk">Follow-ups are auto-scheduled after each initial email is sent. Set to 0 for none.</p>
+        <p class="followup-help" id="followup-help-threaded" style="display:none">Upload the send-log CSV with <code>threadId</code> and <code>rfcMessageId</code>. Each follow-up uses the same thread automatically.</p>
       </div>
     </section>
 
-    <!-- ═══════ Step 3 — Data ═══════ -->
-    <section class="card glass" id="data-section">
+    <!-- ═══════ Step 2 — Data ═══════ -->
+    <section class="card" id="data-section">
       <div class="card-header">
-        <span class="step-badge">3</span>
-        <h2>Upload &amp; Template</h2>
+        <span class="step-badge">二</span>
+        <h2>Upload &amp; write</h2>
       </div>
 
       <div class="two-col">
-        <!-- Left: upload + templates -->
         <div class="col">
           <div class="field">
-            <label for="csv-file">CSV File</label>
+            <label for="csv-file">CSV file</label>
             <label class="file-drop" id="file-drop-zone">
               <input type="file" id="csv-file" accept=".csv" />
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
               <span id="file-drop-text">Drop a <strong>.csv</strong> file here or click to browse</span>
             </label>
           </div>
@@ -120,28 +355,30 @@
           </div>
 
           <div class="field" id="template-selection-group">
-            <label>Campaign Template <small>(Backed by Google Docs)</small></label>
-            <div style="display:flex; gap:10px; align-items:center;">
-              <select id="template-select" style="flex:1;">
-                <option value="">-- Start from Scratch --</option>
-              </select>
-              <button class="btn btn-ghost btn-sm" id="btn-manage-templates">Manage Templates</button>
+            <label for="template-select">Campaign template <small>(backed by Google Docs)</small></label>
+            <div class="inline-row">
+              <div class="select-wrap grow">
+                <select id="template-select">
+                  <option value="">Start from scratch</option>
+                </select>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-manage-templates" type="button">Manage</button>
             </div>
           </div>
 
           <div class="field" id="subject-group">
-            <label for="subject-tpl">Subject Template</label>
+            <label for="subject-tpl">Subject</label>
             <input type="text" id="subject-tpl" placeholder="Hey {{name}}, quick note about {{company}}" />
           </div>
 
           <div class="field" id="cc-group">
-            <label for="cc-emails">CC Email Template</label>
+            <label for="cc-emails">CC</label>
             <input type="text" id="cc-emails" placeholder="team@company.com, {{manager_email}}" />
-            <span class="help-text">Separate multiple CC recipients with commas (e.g. <code>team@company.com, {{manager_email}}</code>).</span>
+            <span class="help-text">Separate multiple CC recipients with commas, e.g. <code>team@company.com, {{manager_email}}</code>.</span>
           </div>
 
           <div class="field" id="body-group">
-            <label for="body-editor">Body Template <small>(Format the full email here before sending)</small></label>
+            <label for="body-editor">Body <small>(format it exactly as it should arrive)</small></label>
             <div class="rich-editor">
               <div class="rich-toolbar" id="body-toolbar">
                 <button class="icon-btn toolbar-btn" type="button" data-command="bold" title="Bold"><strong>B</strong></button>
@@ -164,20 +401,21 @@
           </div>
 
           <div class="field" id="signature-selection-group">
-            <label>Append Signature</label>
-            <div style="display:flex; gap:10px; align-items:center;">
-              <select id="signature-select" style="flex:1;">
-                <option value="">-- No Signature --</option>
-              </select>
-              <button class="btn btn-ghost btn-sm" id="btn-manage-sig">Manage Signatures</button>
+            <label for="signature-select">Signature</label>
+            <div class="inline-row">
+              <div class="select-wrap grow">
+                <select id="signature-select">
+                  <option value="">No signature</option>
+                </select>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-manage-sig" type="button">Manage</button>
             </div>
           </div>
         </div>
 
-        <!-- Right: preview -->
         <div class="col preview-col">
           <div class="preview-toolbar">
-            <h3>Live Preview</h3>
+            <h3>Live preview</h3>
             <div class="preview-nav">
               <button class="icon-btn" id="prev-row" title="Previous row" disabled>‹</button>
               <span id="preview-counter">—</span>
@@ -185,68 +423,60 @@
             </div>
           </div>
           <div class="preview-pane" id="preview-pane">
-            <p class="empty-state">Upload a CSV and type a template to see a live preview here.</p>
+            <p class="empty-state">Upload a CSV and write a template to see each recipient's email here.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ═══════ Step 4 — Send ═══════ -->
-    <section class="card glass" id="send-section">
+    <!-- ═══════ Step 3 — Send ═══════ -->
+    <section class="card" id="send-section">
       <div class="card-header">
-        <span class="step-badge">4</span>
+        <span class="step-badge">三</span>
         <h2>Launch</h2>
       </div>
 
-      <div class="send-bar" style="flex-wrap:wrap; gap:20px; align-items:flex-end;">
-        <div class="field" style="margin-bottom:0; flex:1; min-width:200px;">
-          <label>Send Timing</label>
-          <div style="display: flex; gap: 15px; margin-bottom: 8px; font-size: 0.9rem;">
-            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
-              <input type="radio" name="sendTiming" value="instant" checked /> Send Instantly
-            </label>
-            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
-              <input type="radio" name="sendTiming" value="schedule" /> Schedule for later
-            </label>
+      <div class="send-bar">
+        <div class="field send-timing">
+          <label>Send timing</label>
+          <div class="radio-row">
+            <label class="radio-pill"><input type="radio" name="sendTiming" value="instant" checked /> Send instantly</label>
+            <label class="radio-pill"><input type="radio" name="sendTiming" value="schedule" /> Schedule for later</label>
           </div>
-          <input type="datetime-local" id="schedule-time" style="display:none; width:100%; border:1px solid var(--border-color); border-radius:var(--radius-sm); padding:0.5rem;" />
-          <small id="schedule-tz-hint" style="display:none; color:var(--text-dim); margin-top:4px;">All times are in IST (Indian Standard Time, UTC+05:30)</small>
-          
-          <!-- Timezone Settings -->
-          <div id="tz-settings-group" style="display:none; margin-top:12px; border-top:1px dashed var(--border-color); padding-top:12px;">
-            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:500; font-size:0.9rem; margin-bottom:8px;">
-              <input type="checkbox" id="enable-local-tz" /> Send in recipient's local timezone
+          <input type="datetime-local" id="schedule-time" style="display:none;" />
+          <small id="schedule-tz-hint" class="help-text" style="display:none;">All times are in IST (Indian Standard Time, UTC+05:30)</small>
+
+          <div id="tz-settings-group" class="tz-settings" style="display:none;">
+            <label class="check-row">
+              <input type="checkbox" id="enable-local-tz" /> Send in each recipient's local timezone
             </label>
-            
-            <div id="tz-local-options" style="display:none; flex-direction:column; gap:10px; margin-left:18px;">
-              <div class="field" style="margin-bottom:4px;">
-                <label for="tz-column-select" style="font-size:0.85rem; opacity:0.8; font-weight:500; margin-bottom:4px;">Location CSV Column</label>
-                <div class="select-wrap" style="height:36px;">
-                  <select id="tz-column-select" style="padding:0.25rem 0.5rem; font-size:0.85rem;">
-                    <option value="">-- Select Location Column --</option>
+
+            <div id="tz-local-options" class="tz-local-options" style="display:none;">
+              <div class="field">
+                <label for="tz-column-select">Location CSV column</label>
+                <div class="select-wrap">
+                  <select id="tz-column-select">
+                    <option value="">Select location column</option>
                   </select>
                 </div>
               </div>
-              
-              <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.8rem; opacity:0.9; margin-top:4px;">
+              <label class="check-row small">
                 <input type="checkbox" id="verify-timezones" checked /> Verify and adjust timezones before sending
               </label>
             </div>
           </div>
         </div>
-        <button class="btn btn-primary" id="btn-send" disabled style="white-space:nowrap;">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-          Send / Schedule Emails
+        <button class="btn btn-primary btn-lg" id="btn-send" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          Send / schedule emails
         </button>
       </div>
 
-      <!-- Progress -->
       <div id="progress-area" style="display:none">
         <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
         <p class="progress-text" id="progress-text"></p>
       </div>
 
-      <!-- Results table -->
       <div id="results-area" style="display:none">
         <h3>Results</h3>
         <div class="table-wrap">
@@ -258,11 +488,11 @@
       </div>
     </section>
 
-    <!-- ═══════ Step 5 — Manage Campaigns ═══════ -->
-    <section class="card glass" id="manage-section" style="display:none">
+    <!-- ═══════ Step 4 — Manage ═══════ -->
+    <section class="card" id="manage-section" style="display:none">
       <div class="card-header">
-        <span class="step-badge">5</span>
-        <h2>My Campaigns</h2>
+        <span class="step-badge">四</span>
+        <h2>My campaigns</h2>
       </div>
 
       <div class="table-wrap">
@@ -271,13 +501,13 @@
             <tr>
               <th>Type</th>
               <th>Status</th>
-              <th>Mails (Sent / Pend)</th>
-              <th>Created At</th>
+              <th>Mails (sent / pending)</th>
+              <th>Created</th>
               <th>Manage</th>
             </tr>
           </thead>
           <tbody id="campaigns-tbody">
-            <tr><td colspan="5" style="text-align:center; opacity:0.5;">Loading campaigns...</td></tr>
+            <tr><td colspan="5" class="table-empty">Loading campaigns…</td></tr>
           </tbody>
         </table>
       </div>
@@ -285,29 +515,66 @@
 
   </div><!-- /app -->
 
+
+  <!-- ════════════════════════════════════════════
+       MODALS
+       ════════════════════════════════════════════ -->
+
+  <!-- Checkout (paid plans) -->
+  <div id="checkout-modal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+    <div class="modal-content card checkout-card">
+      <button class="icon-btn modal-close" type="button" data-close-modal aria-label="Close">&times;</button>
+      <div class="checkout-grid">
+        <div class="checkout-art postcard" aria-hidden="true">
+          <span class="checkout-kanji">購入</span>
+          <span class="postcard-imprint">ストローク社發行</span>
+        </div>
+        <div class="checkout-body">
+          <p class="eyebrow"><span class="dot"></span> Checkout</p>
+          <h3 id="checkout-title">Stroke Pro</h3>
+          <div class="plan-switch" role="radiogroup" aria-label="Plan">
+            <button type="button" role="radio" data-checkout-plan="pro">Pro</button>
+            <button type="button" role="radio" data-checkout-plan="team">Team</button>
+          </div>
+          <div class="billing-toggle compact" role="radiogroup" aria-label="Billing period">
+            <button type="button" role="radio" data-cycle="monthly">Monthly</button>
+            <button type="button" role="radio" data-cycle="yearly">Yearly <span class="save-tag">2 months free</span></button>
+          </div>
+          <ul class="plan-features" id="checkout-features"></ul>
+          <div class="checkout-total">
+            <span>Total today</span>
+            <strong id="checkout-total">$19</strong>
+          </div>
+          <button class="btn btn-primary btn-block btn-lg" id="btn-checkout" type="button">Continue to secure payment</button>
+          <p class="checkout-note" id="checkout-note">You'll finish payment on our payment provider's secure page.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Signature Modal -->
   <div id="sig-modal" class="modal" style="display:none;">
-    <div class="modal-content card glass" style="max-width:600px; margin: 10% auto; position:relative; padding:2rem;">
-      <button class="icon-btn" id="btn-close-sig-modal" style="position:absolute; top:1rem; right:1rem; font-size:1.5rem; width:30px; height:30px; line-height:0;">&times;</button>
-      <h3 style="margin-top:0;">Manage Signatures</h3>
-      
-      <div id="sig-list-container" style="max-height:200px; overflow-y:auto; margin-bottom:1rem; border:1px solid var(--border-color); border-radius:var(--radius-sm); padding:0.5rem;">
-        <ul id="sig-list" style="list-style:none; padding:0; margin:0;">
-          <li style="opacity:0.5;">Loading signatures...</li>
+    <div class="modal-content card modal-md">
+      <button class="icon-btn modal-close" id="btn-close-sig-modal" type="button" aria-label="Close">&times;</button>
+      <h3>Manage signatures</h3>
+
+      <div id="sig-list-container" class="list-box">
+        <ul id="sig-list" class="plain-list">
+          <li class="muted">Loading signatures…</li>
         </ul>
       </div>
 
-      <div style="border-top:1px solid var(--border-color); padding-top:1rem;">
-        <h4 id="sig-editor-title" style="margin-top:0;">Add New Signature</h4>
+      <div class="modal-section">
+        <h4 id="sig-editor-title">Add new signature</h4>
         <input type="hidden" id="sig-edit-id" />
-        
+
         <div class="field">
-          <label>Signature Name (e.g. Work, Personal)</label>
-          <input type="text" id="sig-name" placeholder="Work Signature" />
+          <label for="sig-name">Signature name (e.g. Work, Personal)</label>
+          <input type="text" id="sig-name" placeholder="Work signature" />
         </div>
-        
+
         <div class="field">
-          <label>Content <small>(Images and rich text are supported)</small></label>
+          <label>Content <small>(images and rich text are supported)</small></label>
           <div class="rich-editor">
             <div class="rich-toolbar" id="sig-toolbar">
               <button class="icon-btn toolbar-btn" type="button" data-command="bold" title="Bold"><strong>B</strong></button>
@@ -327,10 +594,10 @@
             ></div>
           </div>
         </div>
-        
-        <div style="display:flex; gap:10px; justify-content:flex-end;">
-          <button class="btn btn-ghost" id="btn-cancel-edit-sig" style="display:none;">Cancel Edit</button>
-          <button class="btn btn-primary" id="btn-save-sig">Save Signature</button>
+
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="btn-cancel-edit-sig" style="display:none;">Cancel edit</button>
+          <button class="btn btn-primary" id="btn-save-sig">Save signature</button>
         </div>
       </div>
     </div>
@@ -338,33 +605,29 @@
 
   <!-- Template Modal -->
   <div id="template-modal" class="modal" style="display:none;">
-    <div class="modal-content card glass" style="max-width:600px; margin: 10% auto; position:relative; padding:2rem;">
-      <button class="icon-btn" id="btn-close-template-modal" style="position:absolute; top:1rem; right:1rem; font-size:1.5rem; width:30px; height:30px; line-height:0;">&times;</button>
-      <h3 style="margin-top:0;">Manage Templates</h3>
-      <p style="font-size:0.85rem; opacity:0.8; margin-top:-0.5rem; margin-bottom:1rem;">
-        Templates are stored securely as documents on your personal Google Drive and indexed via Supabase.
-      </p>
-      
-      <div id="template-list-container" style="max-height:220px; overflow-y:auto; margin-bottom:1.5rem; border:1px solid var(--border-color); border-radius:var(--radius-sm); padding:0.5rem; background:rgba(0,0,0,0.2);">
-        <ul id="template-list" style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:8px;">
-          <li style="opacity:0.5; padding:8px;">Loading templates...</li>
+    <div class="modal-content card modal-md">
+      <button class="icon-btn modal-close" id="btn-close-template-modal" type="button" aria-label="Close">&times;</button>
+      <h3>Manage templates</h3>
+      <p class="modal-sub">Templates are saved as documents on your own Google Drive.</p>
+
+      <div id="template-list-container" class="list-box">
+        <ul id="template-list" class="plain-list gap">
+          <li class="muted">Loading templates…</li>
         </ul>
       </div>
 
-      <div style="border-top:1px solid var(--border-color); padding-top:1rem;">
-        <h4 style="margin-top:0; margin-bottom:10px;">Save Current Composer as Template</h4>
-        <p style="font-size:0.8rem; opacity:0.7; margin-bottom:12px;">
-          This saves the Subject, CC, Body editor formatting, and all configured threaded/bulk follow-up steps into a new Google Doc.
-        </p>
-        
+      <div class="modal-section">
+        <h4>Save current composer as a template</h4>
+        <p class="modal-sub">Saves the subject, CC, formatted body and all follow-up steps into a new Google Doc.</p>
+
         <div class="field">
-          <label>Template Name</label>
-          <input type="text" id="template-name" placeholder="e.g. Sales Outreach V1" />
+          <label for="template-name">Template name</label>
+          <input type="text" id="template-name" placeholder="e.g. Sales outreach v1" />
         </div>
-        
-        <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:15px;">
-          <span id="template-save-status" style="font-size:0.9rem; align-self:center; margin-right:auto; display:none;"></span>
-          <button class="btn btn-primary" id="btn-save-template">Save Current Form</button>
+
+        <div class="modal-actions">
+          <span id="template-save-status" class="status-line" style="display:none;"></span>
+          <button class="btn btn-primary" id="btn-save-template">Save current form</button>
         </div>
       </div>
     </div>
@@ -372,27 +635,27 @@
 
   <!-- Edit Campaign Modal -->
   <div id="edit-campaign-modal" class="modal" style="display:none;">
-    <div class="modal-content card glass" style="max-width:1200px; margin: 5% auto; position:relative; padding:2rem;">
-      <button class="icon-btn" id="btn-close-edit-modal" style="position:absolute; top:1rem; right:1rem; font-size:1.5rem; width:30px; height:30px; line-height:0;">&times;</button>
-      <h3 style="margin-top:0;">Edit Campaign Templates</h3>
-      
+    <div class="modal-content card modal-xl">
+      <button class="icon-btn modal-close" id="btn-close-edit-modal" type="button" aria-label="Close">&times;</button>
+      <h3>Edit campaign</h3>
+
       <input type="hidden" id="edit-camp-id" />
-      
-      <div class="two-col" style="align-items: flex-start;">
-        <div class="col" style="max-height: 70vh; overflow-y: auto; padding-right: 15px;">
+
+      <div class="two-col align-start">
+        <div class="col scroll-col">
           <div class="field">
-            <label>New Subject Template</label>
+            <label for="edit-camp-subject">New subject</label>
             <input type="text" id="edit-camp-subject" />
           </div>
-          
+
           <div class="field" id="edit-cc-group">
-            <label for="edit-camp-cc">CC Email Template</label>
+            <label for="edit-camp-cc">CC</label>
             <input type="text" id="edit-camp-cc" placeholder="team@company.com, {{manager_email}}" />
             <span class="help-text">Separate multiple CC recipients with commas.</span>
           </div>
-          
+
           <div class="field">
-            <label>New Body Template <small>(Variables like {{name}} will be re-processed)</small></label>
+            <label>New body <small>(variables like {{name}} are re-applied)</small></label>
             <div class="rich-editor">
               <div class="rich-toolbar" id="edit-camp-toolbar">
                 <button class="icon-btn toolbar-btn" type="button" data-command="bold" title="Bold"><strong>B</strong></button>
@@ -412,91 +675,83 @@
               ></div>
             </div>
           </div>
-          
-          <div id="edit-camp-followups-container" style="display:none; margin-top:1.5rem; padding-top:1.5rem; border-top:1px dashed var(--border-color);">
-            <h4 style="margin-top:0;">Follow-ups</h4>
-            <div id="edit-camp-followups-list" style="display:flex; flex-direction:column; gap:1.5rem;"></div>
+
+          <div id="edit-camp-followups-container" class="modal-section dashed" style="display:none;">
+            <h4>Follow-ups</h4>
+            <div id="edit-camp-followups-list" class="stack-lg"></div>
           </div>
-          
-          <!-- Individual Recipients (Pausing/Resuming/Cancelling) -->
-          <div id="edit-camp-recipients-container" style="margin-top:1.5rem; padding-top:1.5rem; border-top:1px dashed var(--border-color);">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
-              <h4 style="margin:0;">Individual Recipient Outreaches</h4>
-              <input type="text" id="edit-camp-recipients-search" placeholder="🔍 Search email..." style="max-width:200px; padding:4px 8px; font-size:0.85rem; border:1px solid var(--border-color); border-radius:var(--radius-sm); background:rgba(255,255,255,0.05); color:var(--text-color);" />
+
+          <div id="edit-camp-recipients-container" class="modal-section dashed">
+            <div class="row-between">
+              <h4>Individual recipients</h4>
+              <input type="text" id="edit-camp-recipients-search" class="input-sm" placeholder="Search email…" />
             </div>
-            <div id="edit-camp-recipients-list" style="display:flex; flex-direction:column; gap:0.75rem; max-height:220px; overflow-y:auto; padding-right:5px; border:1px solid var(--border-color); border-radius:var(--radius-sm); padding:0.5rem; background:rgba(0,0,0,0.2);">
-              <div style="text-align:center; opacity:0.5; padding:1rem; font-size:0.9rem;">Loading recipients...</div>
+            <div id="edit-camp-recipients-list" class="list-box recip-list">
+              <div class="muted center">Loading recipients…</div>
             </div>
           </div>
         </div>
 
-        <!-- Right column for live preview -->
-        <div class="col preview-col" style="position: sticky; top: 0;">
+        <div class="col preview-col sticky-col">
           <div class="preview-toolbar">
-            <h3>Live Preview</h3>
+            <h3>Live preview</h3>
           </div>
           <div class="preview-pane" id="edit-camp-preview-pane" style="min-height: 300px; max-height: 70vh; overflow-y: auto;">
-            <p class="empty-state">Loading preview data...</p>
+            <p class="empty-state">Loading preview data…</p>
           </div>
         </div>
       </div>
-      
-      <div style="display:flex; justify-content:space-between; margin-top:1.5rem;">
-        <button class="btn btn-ghost" id="btn-cancel-campaign" style="color:var(--danger)">Cancel Whole Campaign</button>
-        <div style="display:flex; gap:10px;">
-           <span id="edit-camp-status" style="line-height:36px; color:var(--text-dim);"></span>
-           <button class="btn btn-primary" id="btn-save-campaign">Save & Update Pending Emails</button>
+
+      <div class="modal-actions spread">
+        <button class="btn btn-danger-ghost" id="btn-cancel-campaign">Cancel whole campaign</button>
+        <div class="modal-actions">
+          <span id="edit-camp-status" class="status-line"></span>
+          <button class="btn btn-primary" id="btn-save-campaign">Save &amp; update pending emails</button>
         </div>
       </div>
     </div>
   </div>
 
   <!-- Timezone Verification Modal -->
-  <div id="tz-verification-modal" class="modal" style="display:none; z-index: 1000;">
-    <div class="modal-content card glass" style="max-width:700px; margin: 8% auto; position:relative; padding:2rem; background: rgba(18, 18, 26, 0.95); border: 1px solid var(--border-color); box-shadow: 0 20px 40px rgba(0,0,0,0.6); backdrop-filter: blur(20px);">
-      <button class="icon-btn" id="btn-close-tz-modal" style="position:absolute; top:1rem; right:1rem; font-size:1.5rem; width:30px; height:30px; line-height:0; background:transparent; border:none; color:var(--text-color); cursor:pointer;">&times;</button>
-      <h3 style="margin-top:0; display:flex; align-items:center; gap:8px;">
-        <span>Verify & Adjust Timezones</span>
-      </h3>
-      <p style="font-size:0.85rem; opacity:0.8; margin-top:-0.5rem; margin-bottom:1.5rem;">
-        Stroke detected the following unique locations from your CSV. Review and adjust any mapped timezones before launching the campaign.
-      </p>
-      
-      <div id="tz-verification-list-container" style="max-height:300px; overflow-y:auto; margin-bottom:1.5rem; border:1px solid var(--border-color); border-radius:var(--radius-sm); padding:0.5rem; background:rgba(0,0,0,0.25);">
-        <table style="width:100%; border-collapse:collapse; font-size:0.9rem; text-align:left; color: var(--text-color);">
+  <div id="tz-verification-modal" class="modal" style="display:none;">
+    <div class="modal-content card modal-lg">
+      <button class="icon-btn modal-close" id="btn-close-tz-modal" type="button" aria-label="Close">&times;</button>
+      <h3>Verify &amp; adjust timezones</h3>
+      <p class="modal-sub">Stroke found these unique locations in your CSV. Check the mapped timezones before launching.</p>
+
+      <div id="tz-verification-list-container" class="list-box tall">
+        <table class="plain-table">
           <thead>
-            <tr style="border-bottom:1px solid var(--border-color); opacity:0.8;">
-              <th style="padding:10px;">Raw Location (CSV)</th>
-              <th style="padding:10px;">Resolved Timezone</th>
-              <th style="padding:10px;">Adjust / Confirm Mapping</th>
+            <tr>
+              <th>Raw location (CSV)</th>
+              <th>Resolved timezone</th>
+              <th>Adjust / confirm</th>
             </tr>
           </thead>
-          <tbody id="tz-verification-tbody">
-            <!-- Dynamically populated -->
-          </tbody>
+          <tbody id="tz-verification-tbody"></tbody>
         </table>
       </div>
-      
-      <div style="display:flex; justify-content:flex-end; gap:12px; border-top:1px solid var(--border-color); padding-top:1rem;">
+
+      <div class="modal-actions">
         <button class="btn btn-ghost" id="btn-cancel-tz-verification">Cancel</button>
-        <button class="btn btn-primary" id="btn-confirm-tz-launch">Confirm & Launch Campaign</button>
+        <button class="btn btn-primary" id="btn-confirm-tz-launch">Confirm &amp; launch campaign</button>
       </div>
     </div>
   </div>
 
   <!-- Edit Single Email Modal -->
-  <div id="edit-email-modal" class="modal" style="display:none; z-index: 1050;">
-    <div class="modal-content card glass" style="max-width:600px; margin: 10% auto; position:relative; padding:2rem;">
-      <button class="icon-btn" id="btn-close-edit-email-modal" style="position:absolute; top:1rem; right:1rem; font-size:1.5rem; width:30px; height:30px; line-height:0;">&times;</button>
-      <h3 style="margin-top:0;">Edit Scheduled Email</h3>
-      
+  <div id="edit-email-modal" class="modal" style="display:none;">
+    <div class="modal-content card modal-md">
+      <button class="icon-btn modal-close" id="btn-close-edit-email-modal" type="button" aria-label="Close">&times;</button>
+      <h3>Edit scheduled email</h3>
+
       <input type="hidden" id="edit-email-id" />
-      
+
       <div class="field">
-        <label>Subject</label>
+        <label for="edit-email-subject">Subject</label>
         <input type="text" id="edit-email-subject" />
       </div>
-      
+
       <div class="field">
         <label>Body</label>
         <div class="rich-editor">
@@ -517,14 +772,15 @@
           ></div>
         </div>
       </div>
-      
-      <div style="display:flex; justify-content:flex-end; margin-top:1.5rem;">
-        <button class="btn btn-primary" id="btn-save-email">Save Email</button>
+
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="btn-save-email">Save email</button>
       </div>
     </div>
   </div>
 
   <script src="config.js"></script>
+  <script src="landing.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

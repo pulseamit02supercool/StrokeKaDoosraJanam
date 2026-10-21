@@ -162,6 +162,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let bgWorkerInterval = null;
 
+  document.documentElement.classList.toggle('signed-in', !!user);
+
   if (user) {
     userName.textContent = user.name || 'User';
     userEmailEl.textContent = user.email || '';
@@ -551,9 +553,9 @@ document.addEventListener('DOMContentLoaded', () => {
           }
           
           tzHeader = `
-            <div style="background:rgba(99, 102, 241, 0.1); border:1px solid rgba(99, 102, 241, 0.2); padding:10px 14px; border-radius:var(--radius-sm); margin-bottom:15px; font-size:0.85rem; color:var(--text-color);">
+            <div style="background:rgba(137,177,181,0.18); border:1px solid rgba(78,127,134,0.45); padding:10px 14px; border-radius:var(--radius-sm); margin-bottom:15px; font-size:0.85rem; color:var(--text-color);">
               <strong>📅 Target Local Schedule:</strong> ${escapeHtml(dateText)}<br/>
-              <strong>📍 Detected Location:</strong> <code style="background:rgba(255,255,255,0.08); padding:2px 4px; border-radius:3px;">${escapeHtml(rawLoc || 'empty')}</code> &rarr; mapped to <strong>${escapeHtml(resolvedTz)}</strong>
+              <strong>📍 Detected Location:</strong> <code style="background:rgba(36,22,15,0.08); padding:2px 4px; border-radius:3px;">${escapeHtml(rawLoc || 'empty')}</code> &rarr; mapped to <strong>${escapeHtml(resolvedTz)}</strong>
             </div>
           `;
         }
@@ -1136,9 +1138,9 @@ document.addEventListener('DOMContentLoaded', () => {
           `;
           
           return `
-            <tr style="border-bottom:1px solid rgba(255,255,255,0.05);">
+            <tr style="border-bottom:1px solid rgba(36,22,15,0.08);">
               <td style="padding:10px; font-weight:500;">${escapeHtml(loc || '(empty/blank)')}</td>
-              <td style="padding:10px; color:var(--text-dim);"><span id="tz-badge-${idx}" style="background:rgba(255,255,255,0.06); padding:2px 6px; border-radius:3px; font-size:0.8rem;">${escapeHtml(resolvedTz)}</span></td>
+              <td style="padding:10px; color:var(--text-dim);"><span id="tz-badge-${idx}" style="background:rgba(36,22,15,0.08); padding:2px 6px; border-radius:3px; font-size:0.8rem;">${escapeHtml(resolvedTz)}</span></td>
               <td style="padding:10px;">${dropdownHtml}</td>
             </tr>
           `;
@@ -1545,7 +1547,7 @@ document.addEventListener('DOMContentLoaded', () => {
         metaText = `Cancelled outreach`;
       }
       
-      const stepBadge = email.is_followup ? `<span style="font-size:0.7rem; background:rgba(255,255,255,0.1); padding:1px 4px; border-radius:3px; margin-right:4px;">Follow-up</span>` : `<span style="font-size:0.7rem; background:rgba(255,255,255,0.05); padding:1px 4px; border-radius:3px; margin-right:4px;">Initial</span>`;
+      const stepBadge = email.is_followup ? `<span style="font-size:0.7rem; background:rgba(36,22,15,0.08); padding:1px 4px; border-radius:3px; margin-right:4px;">Follow-up</span>` : `<span style="font-size:0.7rem; background:rgba(36,22,15,0.08); padding:1px 4px; border-radius:3px; margin-right:4px;">Initial</span>`;
 
       return `
         <div class="edit-recip-item">
