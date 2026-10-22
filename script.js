@@ -339,8 +339,46 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ──────────────────────────────────
      Variable Engine (case-insensitive)
      ────────────────────────────────── */
+  /* A variable chip is a span that either carries the editor's highlight class or
+     contains nothing but a {{token}}. Copying a chip makes the browser inline its
+     highlight colours and drop the class, so both forms are treated as chips. */
+  const VAR_TOKEN_ONLY = /^\s*\{\{[^{}]+\}\}\s*$/;
+  function unwrapVarSpans(root) {
+    root.querySelectorAll('span').forEach(span => {
+      const isChip = span.classList.contains('email-var') || VAR_TOKEN_ONLY.test(span.textContent);
+      if (!isChip) return;
+      span.replaceWith(document.createTextNode(span.textContent));
+    });
+    return root;
+  }
+
+  function stripVarStyling(html) {
+    if (!html || html.indexOf('<span') === -1) return html;
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    return unwrapVarSpans(holder).innerHTML;
+  }
+
+  /* Copy/cut out of any editor puts plain, unstyled variables on the clipboard */
+  function handleEditorClipboard(event) {
+    const selection = window.getSelection();
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return;
+    const anchor = selection.anchorNode && (selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentElement);
+    if (!anchor || !anchor.closest('.rich-input')) return;
+
+    const holder = document.createElement('div');
+    holder.appendChild(selection.getRangeAt(0).cloneContents());
+    unwrapVarSpans(holder);
+    event.clipboardData.setData('text/html', holder.innerHTML);
+    event.clipboardData.setData('text/plain', holder.textContent);
+    event.preventDefault();
+    if (event.type === 'cut') selection.deleteFromDocument();
+  }
+  document.addEventListener('copy', handleEditorClipboard);
+  document.addEventListener('cut', handleEditorClipboard);
+
   function replaceVars(template, row) {
-    let out = template || '';
+    let out = stripVarStyling(template || '');
     out = out.replace(/<span[^>]*class="email-var"[^>]*>(.*?)<\/span>/gi, '$1');
     headers.forEach((h, i) => {
       const rx = new RegExp('\\{\\{\\s*' + escapeRegex(h) + '\\s*\\}\\}', 'gi');
@@ -354,6 +392,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function cleanPasteHtml(html, text) {
     if (!html) return escapeHtml(text).replace(/\n/g, '<br/>');
     const doc = new DOMParser().parseFromString(html, 'text/html');
+    unwrapVarSpans(doc.body);
     const allowed = ['A', 'B', 'STRONG', 'I', 'EM', 'U', 'BR', 'P', 'UL', 'OL', 'LI', 'DIV', 'SPAN', 'IMG', 'TABLE', 'TBODY', 'THEAD', 'TR', 'TD', 'TH', 'CODE', 'PRE', 'BLOCKQUOTE'];
     const nodes = Array.from(doc.body.getElementsByTagName('*')).reverse();
     
@@ -394,13 +433,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function getBodyTemplateHtml() {
     const raw = bodyEditor?.innerHTML || '';
-    return isEmptyRichHtml(raw) ? '' : raw;
+    return isEmptyRichHtml(raw) ? '' : stripVarStyling(raw);
   }
 
   function getEditorHtml(editor) {
     if (!editor) return '';
     const raw = editor.innerHTML || '';
-    return isEmptyRichHtml(raw) ? '' : raw;
+    return isEmptyRichHtml(raw) ? '' : stripVarStyling(raw);
   }
 
   function getSelectedSignatureContent() {
