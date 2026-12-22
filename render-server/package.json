@@ -6,10 +6,12 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "PORT=0 node --test test/*.test.js"
+    "test": "PORT=0 node --test test/*.test.js",
+    "demo": "node test/demo.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",
+    "aws4fetch": "^1.0.20",
     "cookie": "^0.6.0",
     "cors": "^2.8.5",
     "express": "^4.18.2",

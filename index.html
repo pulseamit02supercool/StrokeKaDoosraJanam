@@ -457,6 +457,194 @@
 
     </main><!-- /campaigns-view -->
 
+    <main id="html-merge-view" hidden>
+    <div class="dash-hello">
+      <h1 id="hm-title">New HTML mail merge</h1>
+      <p>Stack pictures and GIFs, add a small text section, and send it to everyone in your CSV from your own Gmail.</p>
+    </div>
+
+    <p class="hm-notice" id="hm-setup" hidden></p>
+    <div class="hm-notice" id="hm-editing" hidden>
+      <span>You are editing a campaign. Changes apply only to emails that have not been sent yet.</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="hm-stop-editing">Stop editing</button>
+    </div>
+
+    <!-- ═══════ Step 1 — Recipients ═══════ -->
+    <section class="card" id="hm-recipients">
+      <div class="card-header">
+        <span class="step-badge">一</span>
+        <h2>Choose recipients</h2>
+      </div>
+      <div class="field">
+        <label>Send as</label>
+        <div class="radio-row">
+          <label class="radio-pill"><input type="radio" name="hmAction" value="bulkSend" checked /> New emails</label>
+          <label class="radio-pill"><input type="radio" name="hmAction" value="threadedFollowup" /> Replies to an earlier merge</label>
+        </div>
+        <small class="help-text" id="hm-reply-help" hidden>Upload the log of the earlier merge (the CSV button in your campaign list). Each mailer goes out as a reply in the same Gmail thread. People who have already replied are skipped.</small>
+      </div>
+      <div class="field">
+        <label for="hm-csv">CSV file</label>
+        <label class="file-drop" id="hm-csv-drop">
+          <input type="file" id="hm-csv" accept=".csv" />
+          <span id="hm-csv-text">Drop a <strong>.csv</strong> file here or click to browse</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- ═══════ Step 2 — Design ═══════ -->
+    <section class="card" id="hm-design">
+      <div class="card-header">
+        <span class="step-badge">二</span>
+        <h2>Design the mailer</h2>
+      </div>
+
+      <div class="hm-steps" id="hm-steps" role="tablist" aria-label="Emails in this campaign"></div>
+
+      <div class="two-col align-start">
+        <div class="col">
+          <div class="two-col-sm" id="hm-followup-time" hidden>
+            <div class="field">
+              <label for="hm-day">Days after the first email</label>
+              <input type="number" id="hm-day" min="0" max="7" />
+            </div>
+            <div class="field">
+              <label for="hm-time">Time</label>
+              <input type="time" id="hm-time" />
+            </div>
+          </div>
+
+          <div class="detected-vars" id="hm-tags" hidden>
+            <span class="chip-label">Click to insert:</span>
+            <div class="chip-list" id="hm-tag-list"></div>
+          </div>
+
+          <div id="hm-envelope">
+            <div class="field" id="hm-subject-field">
+              <label for="hm-subject">Subject</label>
+              <input type="text" id="hm-subject" placeholder="e.g. {{name}}, you are invited" />
+            </div>
+            <div class="field">
+              <label for="hm-cc">CC <small>(optional)</small></label>
+              <input type="text" id="hm-cc" placeholder="person@example.com or {{manager_email}}" />
+            </div>
+          </div>
+          <p class="help-text hm-gap" id="hm-same-thread" hidden>This goes out as a reply in the same thread, so it keeps the original subject.</p>
+
+          <div class="field">
+            <label>Content</label>
+            <div class="radio-row">
+              <label class="radio-pill"><input type="radio" name="hmMode" value="builder" checked /> Builder</label>
+              <label class="radio-pill"><input type="radio" name="hmMode" value="code" /> HTML code</label>
+            </div>
+          </div>
+
+          <div id="hm-builder">
+            <div class="hm-actions">
+              <label class="btn btn-mustard btn-sm" tabindex="0" id="hm-upload-label">Upload pictures or GIFs
+                <input type="file" id="hm-upload" accept="image/gif,image/png,image/jpeg" multiple hidden />
+              </label>
+              <button type="button" class="btn btn-ghost btn-sm" id="hm-add-link">Add by link</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="hm-open-library">My pictures</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="hm-add-section">Add text section</button>
+            </div>
+            <p class="help-text" id="hm-upload-status" role="status" hidden></p>
+            <div class="hm-library" id="hm-library" hidden></div>
+            <ol class="hm-blocks" id="hm-blocks"></ol>
+            <div class="field hm-page-colour">
+              <label for="hm-background">Colour around the mailer</label>
+              <input type="color" id="hm-background" />
+            </div>
+          </div>
+
+          <div id="hm-code" class="field" hidden>
+            <label for="hm-html">HTML</label>
+            <textarea id="hm-html" class="hm-html" rows="20" spellcheck="false" placeholder="Paste the full HTML of your mailer"></textarea>
+          </div>
+
+          <div class="field">
+            <label for="hm-signature">Signature <small>(added at the bottom)</small></label>
+            <div class="select-wrap"><select id="hm-signature"></select></div>
+          </div>
+        </div>
+
+        <div class="col sticky-col">
+          <div class="preview-toolbar">
+            <h3>Preview</h3>
+            <div class="preview-nav" id="hm-row-nav" hidden>
+              <button type="button" class="icon-btn" id="hm-prev" aria-label="Previous recipient">‹</button>
+              <span id="hm-row-count"></span>
+              <button type="button" class="icon-btn" id="hm-next" aria-label="Next recipient">›</button>
+            </div>
+          </div>
+          <div class="hm-preview-options">
+            <div class="select-wrap">
+              <select id="hm-look" aria-label="Appearance">
+                <option value="light">Light mode</option>
+                <option value="partial">Dark mode: Gmail on Android</option>
+                <option value="full">Dark mode: Gmail on iPhone, Outlook</option>
+              </select>
+            </div>
+            <div class="select-wrap">
+              <select id="hm-device" aria-label="Screen size">
+                <option value="desktop">Computer</option>
+                <option value="phone">Phone</option>
+              </select>
+            </div>
+          </div>
+          <p class="hm-preview-subject" id="hm-preview-subject"></p>
+          <div class="hm-frame"><iframe id="hm-preview" title="Mailer preview" sandbox="allow-same-origin"></iframe></div>
+          <p class="help-text" id="hm-look-help" hidden>Dark mode is a close estimate. Each mail app recolours a little differently, and pictures are never changed.</p>
+          <ul class="hm-checks" id="hm-checks" aria-label="Things to check"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════ Step 3 — Send ═══════ -->
+    <section class="card" id="hm-send-card">
+      <div class="card-header">
+        <span class="step-badge">三</span>
+        <h2>Test &amp; send</h2>
+      </div>
+      <div class="field" id="hm-timing">
+        <label>Send timing</label>
+        <div class="radio-row">
+          <label class="radio-pill"><input type="radio" name="hmTiming" value="instant" checked /> Send instantly</label>
+          <label class="radio-pill"><input type="radio" name="hmTiming" value="schedule" /> Schedule for later</label>
+        </div>
+        <div id="hm-schedule" hidden>
+          <input type="datetime-local" id="hm-schedule-time" aria-label="Send at" />
+          <small class="help-text" id="hm-schedule-help">Time is in IST.</small>
+          <div class="tz-settings">
+            <label class="check-row"><input type="checkbox" id="hm-local-time" /> Send in each recipient's local timezone</label>
+            <div class="select-wrap hm-location" id="hm-location-wrap" hidden>
+              <select id="hm-location" aria-label="Location column"></select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="hm-actions">
+        <button type="button" class="btn btn-ghost btn-lg" id="hm-test">Send a test to myself</button>
+        <button type="button" class="btn btn-primary btn-lg" id="hm-launch">Send / schedule mailer</button>
+      </div>
+      <p class="progress-text" id="hm-status" role="status"></p>
+    </section>
+
+    <!-- ═══════ Step 4 — Manage ═══════ -->
+    <section class="card">
+      <div class="card-header">
+        <span class="step-badge">四</span>
+        <h2>My HTML campaigns</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Subject</th><th>Status</th><th>Mails</th><th>Created</th><th>Manage</th></tr></thead>
+          <tbody id="hm-campaigns"><tr><td colspan="5" class="table-empty">Loading campaigns…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    </main><!-- /html-merge-view -->
+
   </div><!-- /app -->
 
 
@@ -693,6 +881,8 @@
 
   <script src="config.js"></script>
   <script src="landing.js"></script>
+  <script src="mailer.js"></script>
   <script src="script.js"></script>
+  <script src="html-merge.js"></script>
 </body>
 </html>

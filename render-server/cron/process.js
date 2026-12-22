@@ -8,12 +8,13 @@ const REPLY_CHECK_MAX_ATTEMPTS = 20;
 /**
  * Process the email queue.
  * On Render (no 10-second timeout), we can safely process up to 100 emails per batch.
+ * HTML mailers have their own database; users are always read from the main one.
  */
-async function processEmailQueue() {
+async function processEmailQueue({ db = supabase, isHtmlMailer = false } = {}) {
   try {
     // 1. Fetch pending emails whose scheduled time has passed
     // Raised from 15 → 100 since Render has no execution timeout
-    const { data: candidates, error } = await supabase
+    const { data: candidates, error } = await db
       .from('emails')
       .select('id')
       .lte('scheduled_at', new Date().toISOString())
@@ -29,7 +30,7 @@ async function processEmailQueue() {
     // 2. ATOMIC CLAIM: Mark all candidates as 'processing' in one shot to prevent
     //    overlapping cron invocations from grabbing the same emails.
     const candidateIds = candidates.map(e => e.id);
-    const { data: claimedRows, error: claimErr } = await supabase
+    const { data: claimedRows, error: claimErr } = await db
       .from('emails')
       .update({ status: 'processing' })
       .in('id', candidateIds)
@@ -48,7 +49,7 @@ async function processEmailQueue() {
     // emails return to 'pending' instead of being stranded in 'processing' forever.
     let pendingEmails, users;
     try {
-      const { data, error: fetchErr } = await supabase
+      const { data, error: fetchErr } = await db
         .from('emails')
         .select('*, campaigns(id, followup_delay_hours, action)')
         .in('id', claimedIds);
@@ -69,7 +70,7 @@ async function processEmailQueue() {
       }
     } catch (preLoopErr) {
       console.error('Pre-send query failed, releasing claimed emails back to pending:', preLoopErr.message);
-      await supabase
+      await db
         .from('emails')
         .update({ status: 'pending' })
         .in('id', claimedIds)
@@ -99,10 +100,10 @@ async function processEmailQueue() {
 
     for (const email of pendingEmails) {
       const accessToken = accessTokenMap[email.user_id];
-      const user = users.find(u => u.id === email.user_id);
+      const user = users.find(u => String(u.id) === String(email.user_id));
 
       if (!accessToken) {
-        await markEmailFailed(email.id, 'No valid access token or refresh token expired');
+        await markEmailFailed(db, email.id, 'No valid access token or refresh token expired');
         failCount++;
         continue;
       }
@@ -111,7 +112,7 @@ async function processEmailQueue() {
         // A follow-up is only sent once Gmail has confirmed there is no reply
         if (email.is_followup) {
           if (!email.thread_id) {
-            await markEmailFailed(email.id, 'Not sent: no Gmail thread to check for a reply');
+            await markEmailFailed(db, email.id, 'Not sent: no Gmail thread to check for a reply');
             failCount++;
             continue;
           }
@@ -123,14 +124,14 @@ async function processEmailQueue() {
               replied = await checkForReply(accessToken, email.thread_id, user.email);
             } catch (checkErr) {
               console.error(`Reply check failed for email ${email.id}, holding it:`, checkErr.message);
-              if (await holdFollowup(email, checkErr)) failCount++;
+              if (await holdFollowup(db, email, checkErr)) failCount++;
               continue;
             }
           }
 
           if (replied) {
             repliedThreads.add(threadKey);
-            await stopFollowups(email);
+            await stopFollowups(db, email);
             continue;
           }
         }
@@ -145,11 +146,12 @@ async function processEmailQueue() {
           email.rfc_message_id,
           user.name,
           user.email,
-          email.cc_email
+          email.cc_email,
+          { isHtmlMailer }
         );
 
         // Update email record as sent
-        const { error: updateErr } = await supabase.from('emails').update({
+        const { error: updateErr } = await db.from('emails').update({
           status: 'sent',
           sent_at: new Date().toISOString(),
           error: null,
@@ -192,8 +194,13 @@ async function processEmailQueue() {
             });
           }
           if (followupsToInsert.length > 0) {
-            const { error: fuErr } = await supabase.from('emails').insert(followupsToInsert);
-            if (fuErr) console.error(`Failed to create follow-ups for email ${email.id}:`, fuErr.message);
+            const { error: fuErr } = await db.from('emails').insert(followupsToInsert);
+            if (fuErr) {
+              console.error(`Failed to create follow-ups for email ${email.id}:`, fuErr.message);
+            } else if (isHtmlMailer) {
+              // The follow-ups now hold their own copy of these large bodies
+              await db.from('emails').update({ followup_data: { timezone: recipientTz, steps: [] } }).eq('id', email.id);
+            }
           }
         }
 
@@ -202,7 +209,7 @@ async function processEmailQueue() {
 
       } catch (sendErr) {
         console.error(`Failed to send email ${email.id}:`, sendErr.message);
-        await markEmailFailed(email.id, sendErr.message);
+        await markEmailFailed(db, email.id, sendErr.message);
         failCount++;
       }
     }
@@ -211,14 +218,14 @@ async function processEmailQueue() {
     const processedCampaignIds = [...new Set(pendingEmails.map(e => e.campaign_id))];
     for (const campId of processedCampaignIds) {
       try {
-        const { count, error: countErr } = await supabase
+        const { count, error: countErr } = await db
           .from('emails')
           .select('id', { count: 'exact', head: true })
           .eq('campaign_id', campId)
           .in('status', ['pending', 'processing']);
 
         if (!countErr && count === 0) {
-          await supabase
+          await db
             .from('campaigns')
             .update({ status: 'completed' })
             .eq('id', campId)
@@ -236,24 +243,24 @@ async function processEmailQueue() {
   }
 }
 
-async function markEmailFailed(id, errorMsg) {
-  await supabase.from('emails').update({ status: 'failed', error: errorMsg }).eq('id', id);
+async function markEmailFailed(db, id, errorMsg) {
+  await db.from('emails').update({ status: 'failed', error: errorMsg }).eq('id', id);
 }
 
 /**
  * Put a follow-up back in the queue because its reply check failed.
  * Returns true if it was given up on instead. The attempt count lives in `error`.
  */
-async function holdFollowup(email, checkErr) {
+async function holdFollowup(db, email, checkErr) {
   const attempt = Number((email.error || '').match(/^Reply check failed \((\d+)\)/)?.[1] || 0) + 1;
   const threadGone = Number(checkErr.code || checkErr.status) === 404;
 
   if (threadGone || attempt >= REPLY_CHECK_MAX_ATTEMPTS) {
-    await markEmailFailed(email.id, `Not sent: could not check for a reply (${checkErr.message})`);
+    await markEmailFailed(db, email.id, `Not sent: could not check for a reply (${checkErr.message})`);
     return true;
   }
 
-  await supabase.from('emails').update({
+  await db.from('emails').update({
     status: 'pending',
     scheduled_at: new Date(Date.now() + REPLY_CHECK_RETRY_MINUTES * 60 * 1000).toISOString(),
     error: `Reply check failed (${attempt}): ${checkErr.message}`
@@ -262,12 +269,12 @@ async function holdFollowup(email, checkErr) {
 }
 
 /** Skip this follow-up and every other one still queued for the same thread. */
-async function stopFollowups(email) {
-  await supabase.from('emails')
+async function stopFollowups(db, email) {
+  await db.from('emails')
     .update({ status: 'skipped_replied', error: null })
     .eq('id', email.id);
 
-  const { error } = await supabase.from('emails')
+  const { error } = await db.from('emails')
     .update({ status: 'skipped_replied', error: null })
     .eq('user_id', email.user_id)
     .eq('thread_id', email.thread_id)
@@ -283,8 +290,8 @@ const ORPHAN_GRACE_MS = 15 * 60 * 1000;
  * During a deploy the previous instance can still be sending when this one boots, so
  * only rows that were 'processing' at boot and still are after the grace period qualify.
  */
-async function recoverOrphanedProcessing(graceMs = ORPHAN_GRACE_MS) {
-  const { data: atBoot, error: readErr } = await supabase
+async function recoverOrphanedProcessing(graceMs = ORPHAN_GRACE_MS, db = supabase) {
+  const { data: atBoot, error: readErr } = await db
     .from('emails')
     .select('id')
     .eq('status', 'processing');
@@ -293,7 +300,7 @@ async function recoverOrphanedProcessing(graceMs = ORPHAN_GRACE_MS) {
 
   await new Promise(resolve => setTimeout(resolve, graceMs));
 
-  const { data, error } = await supabase
+  const { data, error } = await db
     .from('emails')
     .update({ status: 'pending' })
     .in('id', atBoot.map(e => e.id))

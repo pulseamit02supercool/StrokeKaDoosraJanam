@@ -1,12 +1,74 @@
 const express = require('express');
 const { google } = require('googleapis');
 const { getOAuthClient } = require('../lib/gmail');
-const { supabase } = require('../lib/supabase');
+const { supabase, fetchAll } = require('../lib/supabase');
 const { requireAuth } = require('../lib/auth');
 const { getUTCFromTimezone, resolveTimezoneOffset } = require('../lib/timezone');
+const { fillTags } = require('../../mailer');
 
+const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+const INSERT_BATCH = 100;
+const UPDATE_BATCH = 10;
+const MAX_MAILER_CHARS = 150000;
+
+// These routes serve regular campaigns at /api/campaigns and HTML mailers at
+// /api/html-campaigns, where requireHtmlDb has already set req.db and req.isHtmlMailer.
 const router = express.Router();
 router.use(requireAuth);
+router.use((req, res, next) => {
+  req.db ||= supabase;
+  next();
+});
+
+/** The editor wraps tags in spans for display; keep only the tag. */
+function stripTagSpans(html) {
+  return html
+    .replace(/<span[^>]*class=["']email-var["'][^>]*>(.*?)<\/span>/gi, '$1')
+    .replace(/<span[^>]*>\s*(\{\{[^{}]*\}\})\s*<\/span>/gi, '$1');
+}
+
+/** Regular emails may be typed as plain text with [label](link) markup. */
+function normalizeBody(body) {
+  if (!body) return '';
+  if (/<\/?[a-z][\s\S]*>/i.test(body)) return body.replace(/\r\n/g, '\n');
+  return body
+    .replace(/\n/g, '<br/>')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
+}
+
+/** Functions that fill a template for one CSV row. HTML mailers are sent exactly as designed. */
+function createFillers(headers, isHtmlMailer) {
+  const fillText = (template, row) => fillTags(stripTagSpans(template || ''), headers, row);
+  const fillBody = isHtmlMailer
+    ? (template, row) => fillTags(template, headers, row, { html: true })
+    : (template, row) => normalizeBody(fillText(template, row));
+  return { fillText, fillBody };
+}
+
+function mailerTooLong(bodyTemplate, followups) {
+  const bodies = [bodyTemplate, ...(Array.isArray(followups) ? followups.map(step => step.bodyTemplate) : [])];
+  return bodies.some(body => (body || '').length > MAX_MAILER_CHARS);
+}
+
+/**
+ * Queue the emails of an HTML mailer in batches, because their bodies are too large for one insert.
+ * They stay paused until every batch is in, so a failure halfway never sends part of a campaign.
+ */
+async function queueInBatches(db, campaignId, emails) {
+  try {
+    for (let i = 0; i < emails.length; i += INSERT_BATCH) {
+      const batch = emails.slice(i, i + INSERT_BATCH).map(email => ({ ...email, status: 'paused' }));
+      const { error } = await db.from('emails').insert(batch);
+      if (error) throw error;
+    }
+    const { error } = await db.from('emails').update({ status: 'pending' }).eq('campaign_id', campaignId).eq('status', 'paused');
+    if (error) throw error;
+  } catch (err) {
+    await db.from('emails').delete().eq('campaign_id', campaignId);
+    await db.from('campaigns').delete().eq('id', campaignId);
+    throw err;
+  }
+}
 
 // ── POST /api/campaigns/create ──
 router.post('/create', async (req, res) => {
@@ -14,11 +76,14 @@ router.post('/create', async (req, res) => {
     // 1. Authenticate user via Stroke JWT cookie
     const user = req.user;
 
-    const { action, subjectTemplate, bodyTemplate, ccTemplate, csvData, headers, scheduledAt, followupDelayHours, followups, timezoneMode, timezoneColumn, timezoneMappings } = req.body;
+    const { action, subjectTemplate, bodyTemplate, ccTemplate, csvData, headers, scheduledAt, followupDelayHours, followups, timezoneMode, timezoneColumn, timezoneMappings, layout } = req.body;
 
     // 2. Validate input
     if (!csvData || !Array.isArray(csvData) || csvData.length === 0) {
       return res.status(400).json({ error: 'No CSV data provided' });
+    }
+    if (req.isHtmlMailer && mailerTooLong(bodyTemplate, followups)) {
+      return res.status(400).json({ error: 'This mailer has too much HTML. Gmail cuts emails off after about 100 KB.' });
     }
 
     // 2.a Validate scheduled time is not in the past
@@ -68,7 +133,7 @@ router.post('/create', async (req, res) => {
     }
 
     // 3. Create Campaign Record
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .insert([{
         user_id: user.id,
@@ -81,35 +146,15 @@ router.post('/create', async (req, res) => {
         scheduled_at: scheduledAt || new Date().toISOString(),
         followup_delay_hours: followupDelayHours || null,
         followup_config: (Array.isArray(followups) && followups.length > 0) ? followups : null,
-        status: 'pending' // we will mark it done once processed
+        status: 'pending', // we will mark it done once processed
+        ...(req.isHtmlMailer && { layout: layout || null })
       }])
       .select()
       .single();
 
     if (campErr) throw campErr;
 
-    const resolveTemplate = (tpl, row) => {
-      let out = tpl || '';
-      out = out.replace(/<span[^>]*class=["']email-var["'][^>]*>(.*?)<\/span>/gi, '$1');
-      out = out.replace(/<span[^>]*>\s*(\{\{[^{}]*\}\})\s*<\/span>/gi, '$1');
-      headers.forEach((header, i) => {
-        const val = row[i] || '';
-        const regex = new RegExp(`{{\\s*${header}\\s*}}`, 'gi');
-        out = out.replace(regex, val);
-      });
-      return out;
-    };
-
-    const normalizeBody = (body) => {
-      if (!body) return '';
-      const hasHtml = /<\/?[a-z][\s\S]*>/i.test(body);
-      if (hasHtml) {
-        return body.replace(/\r\n/g, '\n');
-      }
-      return body
-        .replace(/\n/g, '<br/>')
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-    };
+    const { fillText, fillBody } = createFillers(headers, req.isHtmlMailer);
 
     // 4. Create Individual Email Records (Batched insert)
     const emailsToInsert = [];
@@ -126,11 +171,11 @@ router.post('/create', async (req, res) => {
       if (seenEmails.has(toEmail)) continue; // Skip duplicate addresses within same campaign
       seenEmails.add(toEmail);
 
-      const resolvedCc = ccTemplate ? resolveTemplate(ccTemplate, row).trim() : '';
+      const resolvedCc = ccTemplate ? fillText(ccTemplate, row).trim() : '';
 
       // Extract raw location and resolve recipient timezone
       const rawLocation = locationColIdx !== -1 ? (row[locationColIdx] || '').trim() : '';
-      let recipientTz = 'Asia/Kolkata'; // Fallback standard IST route
+      let recipientTz = DEFAULT_TIMEZONE; // Fallback standard IST route
       if (timezoneMode === 'recipient' && rawLocation) {
         if (timezoneMappings && timezoneMappings[rawLocation] && timezoneMappings[rawLocation] !== 'Google Maps API Resolution') {
           recipientTz = timezoneMappings[rawLocation];
@@ -165,8 +210,8 @@ router.post('/create', async (req, res) => {
         for (let stepIdx = 0; stepIdx < followupSteps.length; stepIdx++) {
           const step = followupSteps[stepIdx] || {};
           const stepBodyTemplate = step.bodyTemplate || bodyTemplate || '';
-          const resolvedSubject = resolveTemplate(subjectTemplate || 'Follow up', row);
-          const resolvedBody = normalizeBody(resolveTemplate(stepBodyTemplate, row));
+          const resolvedSubject = fillText(subjectTemplate || 'Follow up', row);
+          const resolvedBody = fillBody(stepBodyTemplate, row);
 
           let sendAt;
           if (step.isImplicit) {
@@ -210,15 +255,16 @@ router.post('/create', async (req, res) => {
             rfc_message_id: rfcMessageId,
             scheduled_at: sendAt.toISOString(),
             status: 'pending',
-            is_followup: true
+            is_followup: true,
+            followup_data: { timezone: recipientTz, steps: [] }
           });
         }
         continue;
       }
 
       // Bulk send mode: one immediate/scheduled email per row.
-      const resolvedSubject = resolveTemplate(subjectTemplate, row);
-      const resolvedBody = normalizeBody(resolveTemplate(bodyTemplate, row));
+      const resolvedSubject = fillText(subjectTemplate, row);
+      const resolvedBody = fillBody(bodyTemplate, row);
 
       // Pre-resolve follow-up templates per row if followups are configured
       let followupData = null;
@@ -227,7 +273,7 @@ router.post('/create', async (req, res) => {
           dayOffset: Number(step.dayOffset || 0),
           time: step.time || '10:00',
           timezone: recipientTz, // Store resolved timezone on each step
-          body: normalizeBody(resolveTemplate(step.bodyTemplate || bodyTemplate || '', row))
+          body: fillBody(step.bodyTemplate || bodyTemplate || '', row)
         }));
       }
 
@@ -276,11 +322,15 @@ router.post('/create', async (req, res) => {
       });
     }
 
-    const { error: emailsErr } = await supabase
-      .from('emails')
-      .insert(emailsToInsert);
+    if (req.isHtmlMailer) {
+      await queueInBatches(req.db, campaign.id, emailsToInsert);
+    } else {
+      const { error: emailsErr } = await req.db
+        .from('emails')
+        .insert(emailsToInsert);
 
-    if (emailsErr) throw emailsErr;
+      if (emailsErr) throw emailsErr;
+    }
 
     res.status(200).json({ success: true, campaignId: campaign.id, count: emailsToInsert.length });
 
@@ -296,9 +346,11 @@ router.get('/list', async (req, res) => {
     const user = req.user;
 
     // Fetch campaigns
-    const { data: campaigns, error } = await supabase
+    const { data: campaigns, error } = await req.db
       .from('campaigns')
-      .select('id, action, scheduled_at, status, created_at, followup_delay_hours, subject_template, body_template, followup_config')
+      .select(req.isHtmlMailer
+        ? 'id, action, scheduled_at, status, created_at, subject_template'
+        : 'id, action, scheduled_at, status, created_at, followup_delay_hours, subject_template, body_template, followup_config')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false });
 
@@ -308,12 +360,18 @@ router.get('/list', async (req, res) => {
     }
 
     // Fetch email stats for these campaigns
-    const { data: emails, error: emailsErr } = await supabase
+    const statsQuery = () => req.db
       .from('emails')
       .select('campaign_id, status')
       .in('campaign_id', campaigns.map(c => c.id));
-
-    if (emailsErr) throw emailsErr;
+    let emails;
+    if (req.isHtmlMailer) {
+      emails = await fetchAll(statsQuery);
+    } else {
+      const { data, error: emailsErr } = await statsQuery();
+      if (emailsErr) throw emailsErr;
+      emails = data;
+    }
 
     // Attach stats to campaigns
     const enriched = campaigns.map(c => {
@@ -343,11 +401,14 @@ router.post('/update', async (req, res) => {
   try {
     const user = req.user;
 
-    const { campaignId, subjectTemplate, bodyTemplate, ccTemplate } = req.body;
+    const { campaignId, subjectTemplate, bodyTemplate, ccTemplate, layout } = req.body;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
+    if (req.isHtmlMailer && mailerTooLong(bodyTemplate, req.body.followups)) {
+      return res.status(400).json({ error: 'This mailer has too much HTML. Gmail cuts emails off after about 100 KB.' });
+    }
 
     // 1. Fetch Campaign to verify ownership and get csv_data
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('*')
       .eq('id', campaignId)
@@ -363,39 +424,12 @@ router.post('/update', async (req, res) => {
     }
 
     // 2. Fetch all emails for this campaign to get parent sent_at dates
-    const { data: allEmails, error: emailsErr } = await supabase
+    const allEmails = await fetchAll(() => req.db
       .from('emails')
       .select('id, to_email, is_followup, scheduled_at, status, sent_at, followup_data')
-      .eq('campaign_id', campaignId);
+      .eq('campaign_id', campaignId));
 
-    if (emailsErr) throw emailsErr;
-
-    const pendingEmails = allEmails.filter(e => e.status === 'pending');
-
-    // Helper functions for re-templating
-    const resolveTemplate = (tpl, row) => {
-      let out = tpl || '';
-      out = out.replace(/<span[^>]*class=["']email-var["'][^>]*>(.*?)<\/span>/gi, '$1');
-      out = out.replace(/<span[^>]*>\s*(\{\{[^{}]*\}\})\s*<\/span>/gi, '$1');
-      campaign.headers.forEach((header, i) => {
-        const val = row[i] || '';
-        const regex = new RegExp(`{{\\s*${header}\\s*}}`, 'gi');
-        out = out.replace(regex, val);
-      });
-      return out;
-    };
-    
-    const normalizeBody = (body) => {
-      if (!body) return '';
-      const hasHtml = /<\/?[a-z][\s\S]*>/i.test(body);
-      if (hasHtml) {
-        return body.replace(/\r\n/g, '\n');
-      }
-      return body
-        .replace(/\n/g, '<br/>')
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-    };
-
+    const { fillText, fillBody } = createFillers(campaign.headers, req.isHtmlMailer);
     const emailHeaderIdx = campaign.headers.findIndex(h => h.toLowerCase().includes('email'));
     const followupsArr = req.body.followups || [];
 
@@ -413,23 +447,20 @@ router.post('/update', async (req, res) => {
     // 3. Prepare updates for pending main emails
     const emailUpdates = [];
     for (const to_email of Object.keys(emailsByUser)) {
-      const row = campaign.csv_data.find(r => (r[emailHeaderIdx] || '').trim() === to_email);
+      const row = campaign.csv_data.find(r => (r[emailHeaderIdx] || '').trim().toLowerCase() === to_email);
       if (!row) continue;
 
       const group = emailsByUser[to_email];
 
       // Update the main email (if it is still pending)
       if (group.main && group.main.status === 'pending') {
-         const resolvedSubject = resolveTemplate(subjectTemplate, row);
-         const resolvedBody = normalizeBody(resolveTemplate(bodyTemplate, row));
-         const resolvedCc = ccTemplate ? resolveTemplate(ccTemplate, row).trim() : '';
+         const resolvedSubject = fillText(subjectTemplate, row);
+         const resolvedBody = fillBody(bodyTemplate, row);
+         const resolvedCc = ccTemplate ? fillText(ccTemplate, row).trim() : '';
          
          let newFollowupData = null;
          if (followupsArr.length > 0) {
-            const oldFupData = group.main && group.main.followup_data;
-            const recipientTz = (oldFupData && typeof oldFupData === 'object' && !Array.isArray(oldFupData) && oldFupData.timezone)
-               ? oldFupData.timezone
-               : 'Asia/Kolkata';
+            const recipientTz = group.main.followup_data?.timezone || DEFAULT_TIMEZONE;
 
             newFollowupData = {
                timezone: recipientTz,
@@ -437,7 +468,7 @@ router.post('/update', async (req, res) => {
                  dayOffset: Number(step.dayOffset || 0),
                  time: step.time || '10:00',
                  timezone: recipientTz,
-                 body: normalizeBody(resolveTemplate(step.bodyTemplate || '', row))
+                 body: fillBody(step.bodyTemplate || '', row)
                }))
             };
          }
@@ -447,8 +478,7 @@ router.post('/update', async (req, res) => {
             subject: resolvedSubject,
             body: resolvedBody,
             cc_email: resolvedCc || null,
-            followup_data: newFollowupData,
-            status: group.main.status
+            followup_data: newFollowupData
          });
       }
 
@@ -465,19 +495,17 @@ router.post('/update', async (req, res) => {
             const fuEmail = group.fup[i];
             const tpl = templatesToApply[i] || followupsArr[0]; // fallback
             
-            const resolvedBody = normalizeBody(resolveTemplate(tpl.bodyTemplate || bodyTemplate, row));
+            const resolvedBody = fillBody(tpl.bodyTemplate || bodyTemplate, row);
             const subTpl = tpl.subjectTemplate || subjectTemplate || 'Follow up';
-            const resolvedSubject = resolveTemplate(subTpl, row);
-            const resolvedCc = ccTemplate ? resolveTemplate(ccTemplate, row).trim() : '';
+            const resolvedSubject = fillText(subTpl, row);
+            const resolvedCc = ccTemplate ? fillText(ccTemplate, row).trim() : '';
             
             // Recalculate scheduled_at using parent's sent_at (if parent was sent) or current time
             let newScheduledAt = fuEmail.scheduled_at;
             if (tpl.dayOffset !== undefined && tpl.time !== undefined) {
-               const baseDate = (group.main && group.main.sent_at) ? group.main.sent_at : null;
-               const oldFupData = group.main && group.main.followup_data;
-               const recipientTz = (oldFupData && typeof oldFupData === 'object' && !Array.isArray(oldFupData) && oldFupData.timezone)
-                  ? oldFupData.timezone
-                  : 'Asia/Kolkata';
+               // Follow-up days count from the first email, or from the launch for replies to an older thread
+               const baseDate = group.main?.sent_at || campaign.created_at;
+               const recipientTz = fuEmail.followup_data?.timezone || group.main?.followup_data?.timezone || DEFAULT_TIMEZONE;
                const sendAt = await getUTCFromTimezone(tpl.dayOffset, tpl.time, recipientTz, baseDate);
                newScheduledAt = sendAt.toISOString();
             }
@@ -493,19 +521,11 @@ router.post('/update', async (req, res) => {
       }
     }
 
-    // Update emails one by one
-    for (const update of emailUpdates) {
-       const emailUpdateObj = { subject: update.subject, body: update.body };
-       if (update.followup_data !== undefined) {
-         emailUpdateObj.followup_data = update.followup_data;
-       }
-       if (update.cc_email !== undefined) {
-         emailUpdateObj.cc_email = update.cc_email;
-       }
-       if (update.scheduled_at !== undefined) {
-         emailUpdateObj.scheduled_at = update.scheduled_at;
-       }
-       await supabase.from('emails').update(emailUpdateObj).eq('id', update.id);
+    for (let i = 0; i < emailUpdates.length; i += UPDATE_BATCH) {
+      const results = await Promise.all(emailUpdates.slice(i, i + UPDATE_BATCH).map(({ id, ...changes }) =>
+        req.db.from('emails').update(changes).eq('id', id).eq('status', 'pending')));
+      const failed = results.find(result => result.error);
+      if (failed) throw failed.error;
     }
 
     // 4. Update Campaign Record
@@ -515,8 +535,10 @@ router.post('/update', async (req, res) => {
        cc_template: ccTemplate || null
     };
     if (followupsArr.length > 0) campUpdateObj.followup_config = followupsArr;
-    
-    await supabase.from('campaigns').update(campUpdateObj).eq('id', campaignId);
+    if (req.isHtmlMailer) campUpdateObj.layout = layout || null;
+
+    const { error: saveErr } = await req.db.from('campaigns').update(campUpdateObj).eq('id', campaignId);
+    if (saveErr) throw saveErr;
 
     res.status(200).json({ success: true, updatedEmails: emailUpdates.length });
 
@@ -532,7 +554,7 @@ router.get('/diagnostic', async (req, res) => {
   const user = req.user;
 
   try {
-    const { data: unsent, error } = await supabase
+    const { data: unsent, error } = await req.db
       .from('emails')
       .select('id, campaign_id, to_email, status, is_followup, scheduled_at, error')
       .eq('user_id', user.id)
@@ -561,7 +583,7 @@ router.post('/delete', async (req, res) => {
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
 
     // 1. Fetch Campaign to verify ownership
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('id')
       .eq('id', campaignId)
@@ -573,7 +595,7 @@ router.post('/delete', async (req, res) => {
     }
 
     // 2. Delete all unsent emails for this campaign, paused ones included
-    const { error: emailsErr } = await supabase
+    const { error: emailsErr } = await req.db
       .from('emails')
       .delete()
       .eq('campaign_id', campaignId)
@@ -582,7 +604,7 @@ router.post('/delete', async (req, res) => {
     if (emailsErr) throw emailsErr;
 
     // 3. Mark Campaign Record as cancelled
-    await supabase.from('campaigns').update({
+    await req.db.from('campaigns').update({
        status: 'cancelled'
     }).eq('id', campaignId);
 
@@ -603,7 +625,7 @@ router.get('/export', async (req, res) => {
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
 
     // Fetch the campaign to make sure it belongs to the user
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('id, action, csv_data, headers')
       .eq('id', campaignId)
@@ -613,13 +635,11 @@ router.get('/export', async (req, res) => {
     if (campErr || !campaign) return res.status(404).json({ error: 'Campaign not found' });
 
     // Fetch emails for this campaign
-    const { data: emails, error: emailErr } = await supabase
+    const emails = await fetchAll(() => req.db
       .from('emails')
       .select('to_email, subject, status, scheduled_at, sent_at, thread_id, rfc_message_id, is_followup, error')
       .eq('campaign_id', campaign.id)
-      .order('scheduled_at', { ascending: true });
-
-    if (emailErr) throw emailErr;
+      .order('scheduled_at', { ascending: true }));
 
     // Find headers index
     const headersArr = campaign.headers || [];
@@ -634,13 +654,16 @@ router.get('/export', async (req, res) => {
     // Build CSV
     const keys = ['toEmail', 'subject', 'status', 'scheduledAt', 'sentAt', 'threadId', 'rfcMessageId', 'isFollowup', 'resolvedTimezone', 'error'];
     
-    const csvRows = [keys.join(',')]; // Header
-    
+    // The original CSV columns follow, so replies sent from this log can use the same tags.
+    const quote = cell => `"${String(cell || '').replace(/"/g, '""')}"`;
+    const csvRows = [[...keys, ...headersArr.map(quote)].join(',')]; // Header
+    const rowByEmail = new Map((campaign.csv_data || []).map(r => [(r[emailHeaderIdx] || '').trim().toLowerCase(), r]));
+
     for (const email of emails) {
       let resolvedTz = 'Asia/Kolkata (IST standard)';
-      if (campaign.csv_data && emailHeaderIdx !== -1) {
-        const matchingRow = campaign.csv_data.find(r => (r[emailHeaderIdx] || '').trim().toLowerCase() === email.to_email.trim().toLowerCase());
-        if (matchingRow && locationColIdx !== -1) {
+      const matchingRow = rowByEmail.get(email.to_email.trim().toLowerCase());
+      if (matchingRow) {
+        if (locationColIdx !== -1) {
           const rawLoc = (matchingRow[locationColIdx] || '').trim();
           if (rawLoc) {
             const offsetMins = await resolveTimezoneOffset(rawLoc);
@@ -663,14 +686,11 @@ router.get('/export', async (req, res) => {
         email.rfc_message_id || '',
         email.is_followup ? 'Yes' : 'No',
         resolvedTz,
-        email.error || ''
+        email.error || '',
+        ...headersArr.map((_, i) => matchingRow?.[i])
       ];
-      
-      const escapedRow = row.map(cell => {
-        const str = String(cell || '');
-        return `"${str.replace(/"/g, '""')}"`;
-      });
-      csvRows.push(escapedRow.join(','));
+
+      csvRows.push(row.map(quote).join(','));
     }
 
     const csvContent = csvRows.join('\n');
@@ -693,7 +713,7 @@ router.get('/preview', async (req, res) => {
     const campaignId = req.query.campaignId;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
 
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('csv_data, headers')
       .eq('id', campaignId)
@@ -713,6 +733,24 @@ router.get('/preview', async (req, res) => {
   }
 });
 
+// ── GET /api/campaigns/details ── everything needed to reopen a campaign in the editor
+router.get('/details', async (req, res) => {
+  try {
+    const { data: campaign, error } = await req.db
+      .from('campaigns')
+      .select('*')
+      .eq('id', req.query.campaignId)
+      .eq('user_id', req.user.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
+    res.json(campaign);
+  } catch (err) {
+    console.error('Campaign details error:', err);
+    res.status(500).json({ error: 'Failed to open the campaign' });
+  }
+});
+
 // ── GET /api/campaigns/emails ──
 router.get('/emails', async (req, res) => {
   try {
@@ -722,7 +760,7 @@ router.get('/emails', async (req, res) => {
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
 
     // Verify campaign belongs to the user
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('id')
       .eq('id', campaignId)
@@ -734,15 +772,13 @@ router.get('/emails', async (req, res) => {
     }
 
     // Fetch individual emails
-    const { data: emails, error: emailsErr } = await supabase
+    const emails = await fetchAll(() => req.db
       .from('emails')
       .select('id, to_email, subject, status, scheduled_at, sent_at, is_followup, error')
       .eq('campaign_id', campaignId)
-      .order('scheduled_at', { ascending: true });
+      .order('scheduled_at', { ascending: true }));
 
-    if (emailsErr) throw emailsErr;
-
-    res.status(200).json(emails || []);
+    res.status(200).json(emails);
   } catch (err) {
     console.error('Fetch campaign emails error:', err);
     res.status(500).json({ error: 'Failed to fetch campaign emails' });
@@ -763,7 +799,7 @@ router.post('/emails/update-status', async (req, res) => {
     }
 
     // Fetch the email first to get the campaign_id
-    const { data: email, error: emailErr } = await supabase
+    const { data: email, error: emailErr } = await req.db
       .from('emails')
       .select('id, campaign_id, status')
       .eq('id', emailId)
@@ -774,7 +810,7 @@ router.post('/emails/update-status', async (req, res) => {
     }
 
     // Verify campaign belongs to the user
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('id')
       .eq('id', email.campaign_id)
@@ -786,7 +822,7 @@ router.post('/emails/update-status', async (req, res) => {
     }
 
     // Perform status update
-    const { data: updatedEmail, error: updateErr } = await supabase
+    const { data: updatedEmail, error: updateErr } = await req.db
       .from('emails')
       .update({ status })
       .eq('id', emailId)
@@ -817,7 +853,7 @@ router.post('/emails/update-content', async (req, res) => {
     }
 
     // Fetch the email first to get the campaign_id
-    const { data: email, error: emailErr } = await supabase
+    const { data: email, error: emailErr } = await req.db
       .from('emails')
       .select('id, campaign_id, status')
       .eq('id', emailId)
@@ -832,7 +868,7 @@ router.post('/emails/update-content', async (req, res) => {
     }
 
     // Verify campaign belongs to the user
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('id')
       .eq('id', email.campaign_id)
@@ -844,8 +880,8 @@ router.post('/emails/update-content', async (req, res) => {
     }
 
     // Perform content update
-    const cleanBody = body ? body.replace(/<span[^>]*class=["']email-var["'][^>]*>(.*?)<\/span>/gi, '$1').replace(/<span[^>]*>\s*(\{\{[^{}]*\}\})\s*<\/span>/gi, '$1') : body;
-    const { data: updatedEmail, error: updateErr } = await supabase
+    const cleanBody = body && !req.isHtmlMailer ? stripTagSpans(body) : body;
+    const { data: updatedEmail, error: updateErr } = await req.db
       .from('emails')
       .update({ subject, body: cleanBody })
       .eq('id', emailId)
@@ -870,7 +906,7 @@ router.post('/backup', async (req, res) => {
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
 
     // Verify campaign ownership and fetch
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('*')
       .eq('id', campaignId)
@@ -880,7 +916,7 @@ router.post('/backup', async (req, res) => {
     if (campErr || !campaign) return res.status(404).json({ error: 'Campaign not found' });
 
     // Fetch associated emails
-    const { data: emails, error: emailErr } = await supabase
+    const { data: emails, error: emailErr } = await req.db
       .from('emails')
       .select('*')
       .eq('campaign_id', campaignId)
@@ -966,7 +1002,7 @@ router.post('/backup-doc', async (req, res) => {
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
 
     // Verify campaign ownership and fetch
-    const { data: campaign, error: campErr } = await supabase
+    const { data: campaign, error: campErr } = await req.db
       .from('campaigns')
       .select('*')
       .eq('id', campaignId)
@@ -976,7 +1012,7 @@ router.post('/backup-doc', async (req, res) => {
     if (campErr || !campaign) return res.status(404).json({ error: 'Campaign not found' });
 
     // Fetch associated emails
-    const { data: emails, error: emailErr } = await supabase
+    const { data: emails, error: emailErr } = await req.db
       .from('emails')
       .select('*')
       .eq('campaign_id', campaignId)
