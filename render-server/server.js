@@ -13,9 +13,10 @@ const path = require('path');
 const cron = require('node-cron');
 const { processEmailQueue, recoverOrphanedProcessing } = require('./cron/process');
 const { runCleanup } = require('./cron/cleanup');
+const { requireCron } = require('./lib/auth');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT ?? 3000;
 
 // ── Middleware ──
 const cors = require('cors');
@@ -33,13 +34,7 @@ app.use('/api/campaigns', campaignRoutes);
 app.use('/api/users', userRoutes);
 
 // ── Cron: Process email queue (GET endpoint for Apps Script to ping) ──
-app.get('/api/cron/process', async (req, res) => {
-  // Optional: Verify auth token
-  const authHeader = req.headers.authorization;
-  if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-    return res.status(401).send('Unauthorized');
-  }
-
+app.get('/api/cron/process', requireCron, async (req, res) => {
   try {
     const result = await processEmailQueue();
     global.lastCronRun = {
@@ -60,12 +55,7 @@ app.get('/api/cron/process', async (req, res) => {
 });
 
 // ── Cron: Cleanup old records ──
-app.get('/api/cron/cleanup', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-    return res.status(401).send('Unauthorized');
-  }
-
+app.get('/api/cron/cleanup', requireCron, async (req, res) => {
   try {
     const result = await runCleanup();
     res.status(200).json(result);
@@ -112,9 +102,15 @@ cron.schedule('0 3 * * *', async () => {
 // Requeue any emails stranded in 'processing' by a crash/restart mid-batch
 recoverOrphanedProcessing().catch(err => console.error('Startup recovery error:', err.message));
 
-app.listen(PORT, () => {
+if (!process.env.CRON_SECRET) {
+  console.warn('CRON_SECRET is not set: anyone can trigger the email queue.');
+}
+
+const server = app.listen(PORT, () => {
   console.log(`\n🚀 Stroke CRM server running on port ${PORT}`);
   console.log(`   Frontend: http://localhost:${PORT}`);
   console.log(`   API:      http://localhost:${PORT}/api`);
   console.log(`   Cron:     External Apps Script trigger active (Internal cleanup at 3 AM daily)\n`);
 });
+
+module.exports = server;

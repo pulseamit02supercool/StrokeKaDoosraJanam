@@ -167,16 +167,8 @@ async function getUTCFromTimezone(dayOffset, timeStr, timezoneOrOffset, baseDate
   return absoluteUTC;
 }
 
-/**
- * Backward compatibility wrapper for IST.
- */
-async function getUTCFromIST(dayOffset, timeStr) {
-  return await getUTCFromTimezone(dayOffset, timeStr, 'Asia/Kolkata');
-}
-
 module.exports = {
   getUTCFromTimezone,
-  getUTCFromIST,
   resolveTimezoneOffset,
   fetchTimezoneFromGoogleMaps
 };

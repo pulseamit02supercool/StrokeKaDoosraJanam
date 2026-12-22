@@ -1,29 +1,19 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const cookie = require('cookie');
 const { supabase } = require('../lib/supabase');
+const { requireAuth, signToken } = require('../lib/auth');
 const { getOAuthClient } = require('../lib/gmail');
 const { google } = require('googleapis');
 
 const router = express.Router();
+router.use(requireAuth);
 
 // ── GET /api/users/signatures ──
 // ── POST /api/users/signatures ──
 // ── DELETE /api/users/signatures ──
 router.all('/signatures', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     if (req.method === 'GET') {
       const { data, error } = await supabase
@@ -78,16 +68,8 @@ router.all('/signatures', async (req, res) => {
 
 // ── POST /api/users/update ──
 router.post('/update', async (req, res) => {
-  if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
-
   try {
-    const cookies = req.headers.cookie || '';
-    const strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const { name } = req.body;
     if (!name || typeof name !== 'string') {
@@ -103,11 +85,7 @@ router.post('/update', async (req, res) => {
     if (error) throw error;
 
     // Issue a new token with updated name
-    const newToken = jwt.sign(
-      { id: user.id, email: user.email, name: name.trim(), avatar: user.avatar },
-      process.env.JWT_SECRET || 'fallback-secret',
-      { expiresIn: '7d' }
-    );
+    const newToken = signToken({ ...user, name: name.trim() });
 
     res.setHeader('Set-Cookie', cookie.serialize('stroke_token', newToken, {
       httpOnly: false,
@@ -126,18 +104,7 @@ router.post('/update', async (req, res) => {
 // ── GET/POST/DELETE /api/users/templates ──
 router.all('/templates', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const tokenPayload = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!tokenPayload || !tokenPayload.id) return res.status(401).json({ error: 'Invalid token' });
+    const tokenPayload = req.user;
 
     // ── 1. GET ALL TEMPLATES ──
     if (req.method === 'GET' && !req.query.id) {

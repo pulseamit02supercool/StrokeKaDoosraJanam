@@ -1,9 +1,9 @@
 const express = require('express');
 const { google } = require('googleapis');
-const jwt = require('jsonwebtoken');
 const cookie = require('cookie');
 const { getOAuthClient } = require('../lib/gmail');
 const { supabase } = require('../lib/supabase');
+const { signToken } = require('../lib/auth');
 
 const router = express.Router();
 
@@ -28,7 +28,7 @@ router.get('/login', async (req, res) => {
     res.redirect(authUrl);
   } catch (err) {
     console.error("Login crash:", err);
-    res.status(500).json({ error: "Login crash", message: err.message, stack: err.stack });
+    res.status(500).send('Sign-in is unavailable right now. Please try again.');
   }
 });
 
@@ -94,11 +94,12 @@ router.get('/callback', async (req, res) => {
     }
 
     // Create session token
-    const token = jwt.sign(
-      { id: userId, email: userInfo.data.email, name: userInfo.data.name, avatar: userInfo.data.picture },
-      process.env.JWT_SECRET || 'fallback-secret',
-      { expiresIn: '7d' }
-    );
+    const token = signToken({
+      id: userId,
+      email: userInfo.data.email,
+      name: userInfo.data.name,
+      avatar: userInfo.data.picture
+    });
 
     // Set cookie
     res.setHeader('Set-Cookie', cookie.serialize('stroke_token', token, {
@@ -118,7 +119,7 @@ router.get('/callback', async (req, res) => {
 
   } catch (err) {
     console.error('Callback error:', err);
-    res.status(500).json({ error: 'Authentication failed', message: err.message, stack: err.stack, details: err.response?.data || err });
+    res.status(500).send('Sign-in failed. Please go back and try again.');
   }
 });
 

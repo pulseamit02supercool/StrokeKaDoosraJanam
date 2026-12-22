@@ -1,29 +1,18 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const { google } = require('googleapis');
 const { getOAuthClient } = require('../lib/gmail');
 const { supabase } = require('../lib/supabase');
+const { requireAuth } = require('../lib/auth');
 const { getUTCFromTimezone, resolveTimezoneOffset } = require('../lib/timezone');
 
 const router = express.Router();
+router.use(requireAuth);
 
 // ── POST /api/campaigns/create ──
 router.post('/create', async (req, res) => {
   try {
     // 1. Authenticate user via Stroke JWT cookie
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const { action, subjectTemplate, bodyTemplate, ccTemplate, csvData, headers, scheduledAt, followupDelayHours, followups, timezoneMode, timezoneColumn, timezoneMappings } = req.body;
 
@@ -304,18 +293,7 @@ router.post('/create', async (req, res) => {
 // ── GET /api/campaigns/list ──
 router.get('/list', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     // Fetch campaigns
     const { data: campaigns, error } = await supabase
@@ -363,19 +341,7 @@ router.get('/list', async (req, res) => {
 // ── POST /api/campaigns/update ──
 router.post('/update', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const { campaignId, subjectTemplate, bodyTemplate, ccTemplate } = req.body;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
@@ -560,112 +526,10 @@ router.post('/update', async (req, res) => {
   }
 });
 
-// ── POST /api/campaigns/repair ──
-router.post('/repair', async (req, res) => {
-  try {
-    let strokeToken = req.cookies?.stroke_token;
-    if (!strokeToken) {
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        strokeToken = authHeader.split(' ')[1];
-      } else {
-        const cookies = req.headers.cookie || '';
-        strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-      }
-    }
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
-
-    // 1. Fetch all sent main emails for this user
-    const { data: sentMains, error: fetchErr } = await supabase
-      .from('emails')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('is_followup', false)
-      .eq('status', 'sent');
-
-    if (fetchErr) throw fetchErr;
-
-    let totalSpawned = 0;
-    const followupsToInsert = [];
-
-    for (const email of sentMains) {
-      const hasFollowupData = email.followup_data && (Array.isArray(email.followup_data) || (typeof email.followup_data === 'object' && Array.isArray(email.followup_data.steps)));
-      if (!hasFollowupData) continue;
-
-      // Check if followups already exist for this email/recipient
-      const { data: existingFups, error: fupErr } = await supabase
-        .from('emails')
-        .select('id')
-        .eq('campaign_id', email.campaign_id)
-        .eq('to_email', email.to_email)
-        .eq('is_followup', true);
-
-      if (fupErr) throw fupErr;
-
-      // If follow-ups already exist, do not duplicate
-      if (existingFups && existingFups.length > 0) continue;
-
-      const steps = Array.isArray(email.followup_data)
-        ? email.followup_data
-        : (email.followup_data.steps || []);
-      const recipientTz = (typeof email.followup_data === 'object' && email.followup_data.timezone)
-        ? email.followup_data.timezone
-        : 'Asia/Kolkata';
-
-      for (const step of steps) {
-        const stepTz = step.timezone || recipientTz;
-        // Calculate sendAt relative to parent email's sent_at timestamp!
-        const sendAt = await getUTCFromTimezone(step.dayOffset, step.time, stepTz, email.sent_at);
-
-        followupsToInsert.push({
-          campaign_id: email.campaign_id,
-          user_id: email.user_id,
-          to_email: email.to_email,
-          cc_email: email.cc_email,
-          subject: step.subject || email.subject,
-          body: step.body || email.body,
-          thread_id: email.thread_id,
-          rfc_message_id: email.rfc_message_id,
-          scheduled_at: sendAt.toISOString(),
-          status: 'pending',
-          is_followup: true
-        });
-        totalSpawned++;
-      }
-    }
-
-    if (followupsToInsert.length > 0) {
-      const { error: insertErr } = await supabase.from('emails').insert(followupsToInsert);
-      if (insertErr) throw insertErr;
-    }
-
-    res.status(200).json({ success: true, spawned: totalSpawned });
-
-  } catch (err) {
-    console.error('Repair campaign followups error:', err);
-    res.status(500).json({ error: 'Failed to repair campaign followups', details: err.message });
-  }
-});
-
 // ── GET /api/campaigns/diagnostic ──
 // Queue health for the signed-in user only.
 router.get('/diagnostic', async (req, res) => {
-  const authHeader = req.headers.authorization || '';
-  const strokeToken = authHeader.startsWith('Bearer ')
-    ? authHeader.split(' ')[1]
-    : (req.headers.cookie || '').split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-
-  let user;
-  try {
-    user = jwt.verify(strokeToken || '', process.env.JWT_SECRET || 'fallback-secret');
-  } catch (e) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-  if (!user || !user.id) return res.status(401).json({ error: 'Unauthorized' });
+  const user = req.user;
 
   try {
     const { data: unsent, error } = await supabase
@@ -691,19 +555,7 @@ router.get('/diagnostic', async (req, res) => {
 // ── POST /api/campaigns/delete ──
 router.post('/delete', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const { campaignId } = req.body;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
@@ -720,12 +572,12 @@ router.post('/delete', async (req, res) => {
       return res.status(404).json({ error: 'Campaign not found or unauthorized' });
     }
 
-    // 2. Delete all pending emails for this campaign
+    // 2. Delete all unsent emails for this campaign, paused ones included
     const { error: emailsErr } = await supabase
       .from('emails')
       .delete()
       .eq('campaign_id', campaignId)
-      .eq('status', 'pending');
+      .in('status', ['pending', 'paused']);
 
     if (emailsErr) throw emailsErr;
 
@@ -745,19 +597,7 @@ router.post('/delete', async (req, res) => {
 // ── GET /api/campaigns/export ──
 router.get('/export', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const campaignId = req.query.campaignId;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
@@ -848,18 +688,7 @@ router.get('/export', async (req, res) => {
 // ── GET /api/campaigns/preview ──
 router.get('/preview', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const campaignId = req.query.campaignId;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
@@ -887,18 +716,7 @@ router.get('/preview', async (req, res) => {
 // ── GET /api/campaigns/emails ──
 router.get('/emails', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const campaignId = req.query.campaignId;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
@@ -934,18 +752,7 @@ router.get('/emails', async (req, res) => {
 // ── POST /api/campaigns/emails/update-status ──
 router.post('/emails/update-status', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const { emailId, status } = req.body;
     if (!emailId || !status) return res.status(400).json({ error: 'Missing emailId or status' });
@@ -983,10 +790,14 @@ router.post('/emails/update-status', async (req, res) => {
       .from('emails')
       .update({ status })
       .eq('id', emailId)
+      .in('status', ['pending', 'paused'])
       .select()
-      .single();
+      .maybeSingle();
 
     if (updateErr) throw updateErr;
+    if (!updatedEmail) {
+      return res.status(409).json({ error: 'This email has already been sent, skipped or cancelled.' });
+    }
 
     res.status(200).json({ success: true, email: updatedEmail });
   } catch (err) {
@@ -998,18 +809,7 @@ router.post('/emails/update-status', async (req, res) => {
 // ── POST /api/campaigns/emails/update-content ──
 router.post('/emails/update-content', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
+    const user = req.user;
 
     const { emailId, subject, body } = req.body;
     if (!emailId || subject === undefined || body === undefined) {
@@ -1064,18 +864,7 @@ router.post('/emails/update-content', async (req, res) => {
 // ── POST /api/campaigns/backup ──
 router.post('/backup', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-
-    const tokenPayload = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!tokenPayload || !tokenPayload.id) return res.status(401).json({ error: 'Invalid token' });
+    const tokenPayload = req.user;
 
     const { campaignId } = req.body;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
@@ -1171,18 +960,7 @@ router.post('/backup', async (req, res) => {
 // ── POST /api/campaigns/backup-doc ──
 router.post('/backup-doc', async (req, res) => {
   try {
-    let strokeToken = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      strokeToken = authHeader.split(' ')[1];
-    } else {
-      const cookies = req.headers.cookie || '';
-      strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-    }
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-
-    const tokenPayload = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!tokenPayload || !tokenPayload.id) return res.status(401).json({ error: 'Invalid token' });
+    const tokenPayload = req.user;
 
     const { campaignId } = req.body;
     if (!campaignId) return res.status(400).json({ error: 'Missing campaignId' });
