@@ -9,14 +9,16 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   /* The address hash picks the dashboard page, so reload and Back work */
+  const views = { campaigns: 'campaigns-view', 'html-mail-merge': 'html-merge-view' };
   const links = [...document.querySelectorAll('.dash-nav [data-page]')];
 
   function showPage() {
     const hash = location.hash.slice(1);
     const page = links.some(l => l.dataset.page === hash) ? hash : 'campaigns';
 
-    document.getElementById('campaigns-view').hidden = page !== 'campaigns';
-    document.getElementById('coming-soon-view').hidden = page === 'campaigns';
+    for (const id of [...Object.values(views), 'coming-soon-view']) {
+      document.getElementById(id).hidden = id !== (views[page] || 'coming-soon-view');
+    }
     links.forEach(l => {
       if (l.dataset.page === page) l.setAttribute('aria-current', 'page');
       else l.removeAttribute('aria-current');

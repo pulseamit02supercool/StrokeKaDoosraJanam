@@ -13,7 +13,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const tokenFromUrl = urlParams.get('token');
   if (tokenFromUrl) {
     document.cookie = 'stroke_token=' + tokenFromUrl + '; path=/; max-age=' + (60 * 60 * 24 * 7);
-    window.history.replaceState({}, document.title, window.location.pathname);
+    window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
   }
 
   const STROKE_API_BASE = (typeof STROKE_CONFIG !== 'undefined' && STROKE_CONFIG.API_BASE) ? STROKE_CONFIG.API_BASE : '';
@@ -672,6 +672,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         renderPreview();
         renderSigList();
+        document.dispatchEvent(new Event('stroke:signatures'));
       }).catch(console.error);
   }
 
@@ -1885,4 +1886,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  // Shared with html-merge.js
+  window.Stroke = { user, apiFetch, parseCSV, istInputToUTC, nowIST, toISTString, getSignatures: () => userSignatures };
 });

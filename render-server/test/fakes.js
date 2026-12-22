@@ -7,42 +7,62 @@ const { google } = require('googleapis');
 const { supabase } = require('../lib/supabase');
 
 const db = {};
-const gmail = { threads: {}, sent: [] };
+const gmail = { threads: {}, sent: [], raw: [] };
 
-function table(name) {
-  const filters = [];
-  let update = null;
-  let insert = null;
-  let remove = false;
-  let single = false;
+let nextId = 1;
 
-  const run = () => {
-    const rows = (db[name] || []).filter(r => filters.every(f => f(r)));
-    if (update) rows.forEach(r => Object.assign(r, update));
-    if (insert) (db[name] ||= []).push(...insert);
-    if (remove) db[name] = db[name].filter(r => !rows.includes(r));
-    const copy = rows.map(r => ({ ...r }));
-    return { data: single ? copy[0] || null : copy, error: null, count: rows.length };
+/** The Supabase query methods the backend uses, over plain arrays. */
+function fakeClient(tables) {
+  const from = name => {
+    const filters = [];
+    const sorts = [];
+    let update = null;
+    let insert = null;
+    let remove = false;
+    let single = false;
+    let range = null;
+
+    const run = () => {
+      let rows;
+      if (insert) {
+        rows = insert.map(r => ({ id: `new-${nextId++}`, created_at: new Date().toISOString(), ...r }));
+        (tables[name] ||= []).push(...rows);
+      } else {
+        rows = (tables[name] || []).filter(r => filters.every(f => f(r)));
+      }
+      if (update) rows.forEach(r => Object.assign(r, update));
+      if (remove) tables[name] = tables[name].filter(r => !rows.includes(r));
+      const copy = rows.map(r => ({ ...r }));
+      const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+      copy.sort((a, b) => sorts.reduce((result, [k, sign]) => result || sign * compare(a[k], b[k]), 0));
+      // Like Supabase, never more than 1,000 rows at once
+      const page = range ? copy.slice(range[0], range[1] + 1) : copy.slice(0, 1000);
+      return { data: single ? page[0] || null : page, error: null, count: rows.length };
+    };
+
+    const filter = f => { filters.push(f); return query; };
+    const query = {
+      select: () => query,
+      order: (k, { ascending = true } = {}) => { sorts.push([k, ascending ? 1 : -1]); return query; },
+      limit: n => { range = [0, n - 1]; return query; },
+      range: (start, end) => { range = [start, end]; return query; },
+      lt: (k, v) => filter(r => r[k] < v),
+      lte: (k, v) => filter(r => r[k] <= v),
+      eq: (k, v) => filter(r => r[k] === v),
+      in: (k, v) => filter(r => v.includes(r[k])),
+      not: (k, _is, v) => filter(r => (r[k] ?? null) !== v),
+      update: v => { update = v; return query; },
+      insert: v => { insert = [].concat(v); return query; },
+      delete: () => { remove = true; return query; },
+      single: () => { single = true; return query; },
+      maybeSingle: () => { single = true; return query; },
+      then: (ok, fail) => Promise.resolve().then(run).then(ok, fail)
+    };
+    return query;
   };
-
-  const query = {
-    select: () => query,
-    order: () => query,
-    limit: () => query,
-    lt: (k, v) => { filters.push(r => r[k] < v); return query; },
-    lte: (k, v) => { filters.push(r => r[k] <= v); return query; },
-    eq: (k, v) => { filters.push(r => r[k] === v); return query; },
-    in: (k, v) => { filters.push(r => v.includes(r[k])); return query; },
-    update: v => { update = v; return query; },
-    insert: v => { insert = [].concat(v); return query; },
-    delete: () => { remove = true; return query; },
-    single: () => { single = true; return query; },
-    maybeSingle: () => { single = true; return query; },
-    then: (ok, fail) => Promise.resolve().then(run).then(ok, fail)
-  };
-  return query;
+  return { from };
 }
-supabase.from = table;
+supabase.from = fakeClient(db).from;
 
 google.auth.OAuth2 = class {
   setCredentials() {}
@@ -62,6 +82,7 @@ google.gmail = () => ({
     messages: {
       send: async ({ requestBody }) => {
         gmail.sent.push(requestBody.threadId || null);
+        gmail.raw.push(Buffer.from(requestBody.raw, 'base64url').toString());
         return { data: { id: 'msg', threadId: requestBody.threadId || 'new-thread' } };
       },
       get: async () => ({ data: { payload: { headers: [] } } })
@@ -77,6 +98,7 @@ function message(from, headers = {}, labelIds = ['INBOX']) {
 function reset({ emails = [], campaigns } = {}) {
   gmail.threads = {};
   gmail.sent = [];
+  gmail.raw = [];
   Object.assign(db, {
     emails,
     users: [{ id: 'u1', refresh_token: 'r', email: 'me@x.com', name: 'Me' }],
@@ -92,4 +114,4 @@ function followup(id, overrides = {}) {
   };
 }
 
-module.exports = { db, gmail, message, reset, followup };
+module.exports = { db, fakeClient, gmail, message, reset, followup };

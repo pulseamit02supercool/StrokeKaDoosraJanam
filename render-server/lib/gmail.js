@@ -1,4 +1,6 @@
+const crypto = require('node:crypto');
 const { google } = require('googleapis');
+const { toPlainText } = require('../../mailer');
 
 // Abort any Gmail API call that hangs, so a stuck request can't stall the whole send batch
 const GMAIL_TIMEOUT = { timeout: 30000 };
@@ -32,7 +34,15 @@ async function refreshAccessToken(refreshToken) {
   return credentials.access_token;
 }
 
-function buildRawEmail(to, subject, bodyHtml, threadId, messageId, senderName, senderEmail, references = null, cc = null) {
+/** Base64 in lines of 76 characters: mail servers may break the long lines of designed HTML. */
+const mimePart = (type, content) => [
+  `Content-Type: ${type}; charset=utf-8`,
+  'Content-Transfer-Encoding: base64',
+  '',
+  Buffer.from(content).toString('base64').replace(/.{76}(?=.)/g, '$&\r\n')
+].join('\r\n');
+
+function buildRawEmail(to, subject, bodyHtml, threadId, messageId, senderName, senderEmail, references = null, cc = null, isHtmlMailer = false) {
   const utf8Subject = `=?utf-8?B?${Buffer.from(subject).toString('base64')}?=`;
   let messageParts = [
     `To: ${to}`
@@ -44,8 +54,7 @@ function buildRawEmail(to, subject, bodyHtml, threadId, messageId, senderName, s
 
   messageParts.push(
     `Subject: ${utf8Subject}`,
-    'MIME-Version: 1.0',
-    'Content-Type: text/html; charset=utf-8'
+    'MIME-Version: 1.0'
   );
 
   if (senderName && senderEmail) {
@@ -67,7 +76,20 @@ function buildRawEmail(to, subject, bodyHtml, threadId, messageId, senderName, s
     }
   }
 
-  messageParts.push('', bodyHtml);
+  if (isHtmlMailer) {
+    const boundary = `stroke_${crypto.randomUUID()}`;
+    messageParts.push(
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      mimePart('text/plain', toPlainText(bodyHtml)),
+      `--${boundary}`,
+      mimePart('text/html', bodyHtml),
+      `--${boundary}--`
+    );
+  } else {
+    messageParts.push('Content-Type: text/html; charset=utf-8', '', bodyHtml);
+  }
 
   const message = messageParts.join('\r\n');
   return Buffer.from(message)
@@ -77,7 +99,7 @@ function buildRawEmail(to, subject, bodyHtml, threadId, messageId, senderName, s
     .replace(/=+$/, '');
 }
 
-async function sendEmail(accessToken, to, subject, bodyHtml, threadId = null, replyToMessageId = null, senderName = null, senderEmail = null, cc = null) {
+async function sendEmail(accessToken, to, subject, bodyHtml, threadId = null, replyToMessageId = null, senderName = null, senderEmail = null, cc = null, { isHtmlMailer = false } = {}) {
   const oAuth2Client = new google.auth.OAuth2();
   oAuth2Client.setCredentials({ access_token: accessToken });
   const gmail = google.gmail({ version: 'v1', auth: oAuth2Client });
@@ -123,7 +145,7 @@ async function sendEmail(accessToken, to, subject, bodyHtml, threadId = null, re
     }
   }
 
-  const raw = buildRawEmail(to, finalSubject, bodyHtml, threadId, finalReplyToMessageId, senderName, senderEmail, references, cc);
+  const raw = buildRawEmail(to, finalSubject, bodyHtml, threadId, finalReplyToMessageId, senderName, senderEmail, references, cc, isHtmlMailer);
 
   try {
     const res = await gmail.users.messages.send({

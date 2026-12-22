@@ -14,6 +14,7 @@ const cron = require('node-cron');
 const { processEmailQueue, recoverOrphanedProcessing } = require('./cron/process');
 const { runCleanup } = require('./cron/cleanup');
 const { requireCron } = require('./lib/auth');
+const { htmlStore, requireHtmlDb } = require('./lib/htmlDb');
 
 const app = express();
 const PORT = process.env.PORT ?? 3000;
@@ -28,15 +29,35 @@ app.use(express.urlencoded({ extended: true }));
 const authRoutes = require('./routes/auth');
 const campaignRoutes = require('./routes/campaigns');
 const userRoutes = require('./routes/users');
+const htmlMailerRoutes = require('./routes/html-mailer');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/campaigns', campaignRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/html-campaigns', requireHtmlDb, campaignRoutes);
+app.use('/api/html-mailer', htmlMailerRoutes);
+
+/** Run a job on the HTML mailer database. A problem there must never stop the regular merge. */
+async function forHtmlMailers(job) {
+  if (!htmlStore.db) return null;
+  try {
+    return await job({ db: htmlStore.db, isHtmlMailer: true });
+  } catch (err) {
+    console.error('HTML mailer job failed:', err.message);
+    return { error: err.message };
+  }
+}
 
 // ── Cron: Process email queue (GET endpoint for Apps Script to ping) ──
 app.get('/api/cron/process', requireCron, async (req, res) => {
   try {
-    const result = await processEmailQueue();
+    let result, htmlMailers;
+    try {
+      result = await processEmailQueue();
+    } finally {
+      htmlMailers = await forHtmlMailers(processEmailQueue);
+    }
+    if (htmlMailers) result = { ...result, htmlMailers };
     global.lastCronRun = {
       timestamp: new Date().toISOString(),
       status: 'success',
@@ -58,6 +79,7 @@ app.get('/api/cron/process', requireCron, async (req, res) => {
 app.get('/api/cron/cleanup', requireCron, async (req, res) => {
   try {
     const result = await runCleanup();
+    await forHtmlMailers(runCleanup);
     res.status(200).json(result);
   } catch (err) {
     console.error('Cleanup error:', err);
@@ -68,7 +90,7 @@ app.get('/api/cron/cleanup', requireCron, async (req, res) => {
 // ── Serve the frontend ──
 // The repo root also holds the backend source and .git, so only these files are public.
 const frontendDir = path.join(__dirname, '..');
-const FRONTEND_FILES = ['index.html', 'style.css', 'config.js', 'landing.js', 'script.js'];
+const FRONTEND_FILES = ['index.html', 'style.css', 'config.js', 'landing.js', 'script.js', 'mailer.js', 'html-merge.js'];
 for (const file of FRONTEND_FILES) {
   app.get(`/${file}`, (req, res) => res.sendFile(path.join(frontendDir, file)));
 }
@@ -96,11 +118,13 @@ cron.schedule('0 3 * * *', async () => {
   } catch (err) {
     console.error('Internal cleanup cron error:', err.message);
   }
+  await forHtmlMailers(runCleanup);
 });
 
 // ── Start server ──
 // Requeue any emails stranded in 'processing' by a crash/restart mid-batch
 recoverOrphanedProcessing().catch(err => console.error('Startup recovery error:', err.message));
+forHtmlMailers(({ db }) => recoverOrphanedProcessing(undefined, db));
 
 if (!process.env.CRON_SECRET) {
   console.warn('CRON_SECRET is not set: anyone can trigger the email queue.');
