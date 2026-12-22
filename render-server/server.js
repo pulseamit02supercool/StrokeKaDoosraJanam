@@ -75,25 +75,14 @@ app.get('/api/cron/cleanup', async (req, res) => {
   }
 });
 
-// ── Serve frontend static files from the project root ──
-// The frontend files (index.html, script.js, style.css, config.js) live in the parent directory
+// ── Serve the frontend ──
+// The repo root also holds the backend source and .git, so only these files are public.
 const frontendDir = path.join(__dirname, '..');
-app.use(express.static(frontendDir, {
-  // Don't serve the api/ or render-server/ directories as static files
-  setHeaders: (res, filePath) => {
-    // Set proper content types
-    if (filePath.endsWith('.js')) {
-      res.setHeader('Content-Type', 'application/javascript');
-    } else if (filePath.endsWith('.css')) {
-      res.setHeader('Content-Type', 'text/css');
-    }
-  }
-}));
-
-// ── Fallback: serve index.html for root and any unmatched routes ──
-app.get('/', (req, res) => {
-  res.sendFile(path.join(frontendDir, 'index.html'));
-});
+const FRONTEND_FILES = ['index.html', 'style.css', 'config.js', 'landing.js', 'script.js'];
+for (const file of FRONTEND_FILES) {
+  app.get(`/${file}`, (req, res) => res.sendFile(path.join(frontendDir, file)));
+}
+app.get('/', (req, res) => res.sendFile(path.join(frontendDir, 'index.html')));
 
 // ── Internal scheduled jobs (Disabled to prevent concurrent execution with Apps Script) ──
 // We rely solely on the external Apps Script cron trigger to avoid overlapping executions and duplicate emails.

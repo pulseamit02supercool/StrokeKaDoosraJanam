@@ -651,291 +651,40 @@ router.post('/repair', async (req, res) => {
   }
 });
 
-// ── POST /api/campaigns/recover-skipped ──
-router.post('/recover-skipped', async (req, res) => {
-  try {
-    let strokeToken = req.cookies?.stroke_token;
-    if (!strokeToken) {
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        strokeToken = authHeader.split(' ')[1];
-      } else {
-        const cookies = req.headers.cookie || '';
-        strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-      }
-    }
-    
-    if (!strokeToken) return res.status(401).json({ error: 'Unauthorized' });
-    
-    const user = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-    if (!user || !user.id) return res.status(401).json({ error: 'Invalid token' });
-
-    // Update status from 'skipped_replied' back to 'pending' for this user
-    const { data: updated, error } = await supabase
-      .from('emails')
-      .update({ status: 'pending', error: null })
-      .eq('user_id', user.id)
-      .eq('status', 'skipped_replied')
-      .select('id');
-
-    if (error) throw error;
-
-    res.status(200).json({ success: true, recoveredCount: updated ? updated.length : 0 });
-  } catch (err) {
-    console.error('Recover skipped emails error:', err);
-    res.status(500).json({ error: 'Failed to recover skipped emails', details: err.message });
-  }
-});
-
 // ── GET /api/campaigns/diagnostic ──
+// Queue health for the signed-in user only.
 router.get('/diagnostic', async (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const strokeToken = authHeader.startsWith('Bearer ')
+    ? authHeader.split(' ')[1]
+    : (req.headers.cookie || '').split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
+
+  let user;
   try {
-    const dbUrl = process.env.SUPABASE_URL;
-    const dbKeyLength = process.env.SUPABASE_KEY ? process.env.SUPABASE_KEY.length : 0;
-    const jwtSecret = process.env.JWT_SECRET;
+    user = jwt.verify(strokeToken || '', process.env.JWT_SECRET || 'fallback-secret');
+  } catch (e) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (!user || !user.id) return res.status(401).json({ error: 'Unauthorized' });
 
-    // Decode token if present
-    let loggedInUserId = null;
-    let strokeToken = req.cookies?.stroke_token;
-    if (!strokeToken) {
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        strokeToken = authHeader.split(' ')[1];
-      } else {
-        const cookies = req.headers.cookie || '';
-        strokeToken = cookies.split('; ').find(row => row.startsWith('stroke_token='))?.split('=')[1];
-      }
-    }
-    if (strokeToken) {
-      try {
-        const decoded = jwt.verify(strokeToken, process.env.JWT_SECRET || 'fallback-secret');
-        loggedInUserId = decoded ? decoded.id : null;
-      } catch (e) {
-        loggedInUserId = 'Error: ' + e.message;
-      }
-    }
-    
-    // Check connection to campaigns table
-    const { data: campaigns, error: campErr } = await supabase
-      .from('campaigns')
-      .select('id, user_id, created_at')
-      .limit(50);
-      
-    const { data: emails, error: emailErr } = await supabase
+  try {
+    const { data: unsent, error } = await supabase
       .from('emails')
-      .select('id, user_id, status, is_followup, followup_data, campaign_id, to_email, sent_at')
-      .limit(100);
-
-    const { data: dipsikEmails } = await supabase
-      .from('emails')
-      .select('*')
-      .eq('to_email', 'dipsik@thoughtworks.com');
-
-    // All not-yet-sent emails with their scheduled times, to debug "mails didn't go" reports
-    const { data: pendingAll, error: pendingAllErr } = await supabase
-      .from('emails')
-      .select('id, campaign_id, user_id, to_email, status, is_followup, scheduled_at, error')
+      .select('id, campaign_id, to_email, status, is_followup, scheduled_at, error')
+      .eq('user_id', user.id)
       .in('status', ['pending', 'processing', 'failed'])
       .order('scheduled_at', { ascending: true })
       .limit(100);
-
-    // Map user ids to account emails so campaigns can be attributed
-    const { data: usersMap } = await supabase
-      .from('users')
-      .select('id, email');
-
-    // Get unique user_ids from tables
-    const campaignsUserIds = campaigns ? [...new Set(campaigns.map(c => c.user_id))] : [];
-    const emailsUserIds = emails ? [...new Set(emails.map(e => e.user_id))] : [];
-
-    // Count repair candidates globally (unfiltered by user)
-    let globalCandidatesCount = 0;
-    if (emails) {
-      for (const email of emails) {
-        if (!email.is_followup && email.status === 'sent') {
-          const hasFollowupData = email.followup_data && (Array.isArray(email.followup_data) || (typeof email.followup_data === 'object' && Array.isArray(email.followup_data.steps)));
-          if (hasFollowupData) {
-            globalCandidatesCount++;
-          }
-        }
-      }
-    }
-
-    // Reschedule pending initial emails of specific campaigns if requested.
-    // Usage (logged in): /api/campaigns/diagnostic?reschedule_campaigns=<id1>,<id2>&reschedule_to=now
-    // 'now' makes the cron pick them up on its next tick; an ISO datetime is also accepted.
-    let rescheduleLogs = [];
-    if (req.query.reschedule_campaigns) {
-      if (!loggedInUserId || String(loggedInUserId).startsWith('Error')) {
-        rescheduleLogs.push('Cannot reschedule: User not authenticated');
-      } else {
-        const targetIds = String(req.query.reschedule_campaigns).split(',').map(s => s.trim()).filter(Boolean);
-        const toParam = req.query.reschedule_to || 'now';
-        const newTime = toParam === 'now' ? new Date() : new Date(toParam);
-
-        if (isNaN(newTime.getTime())) {
-          rescheduleLogs.push(`Invalid reschedule_to value: ${toParam}`);
-        } else {
-          for (const campId of targetIds) {
-            const { data: ownedCamp } = await supabase
-              .from('campaigns')
-              .select('id')
-              .eq('id', campId)
-              .eq('user_id', loggedInUserId)
-              .single();
-
-            if (!ownedCamp) {
-              rescheduleLogs.push(`Campaign ${campId}: not found or not owned by you, skipped`);
-              continue;
-            }
-
-            const { data: updated, error: reschedErr } = await supabase
-              .from('emails')
-              .update({ status: 'pending', scheduled_at: newTime.toISOString() })
-              .eq('campaign_id', campId)
-              .eq('user_id', loggedInUserId)
-              .eq('is_followup', false)
-              .in('status', ['pending', 'processing'])
-              .select('id');
-
-            if (reschedErr) {
-              rescheduleLogs.push(`Campaign ${campId}: error - ${reschedErr.message}`);
-            } else {
-              rescheduleLogs.push(`Campaign ${campId}: rescheduled ${updated ? updated.length : 0} initial emails to ${newTime.toISOString()}`);
-            }
-          }
-        }
-      }
-    }
-
-    // Run repair if requested
-    let repairLogs = [];
-    let spawnedCount = 0;
-    if (req.query.run_repair === 'true') {
-      if (!loggedInUserId || String(loggedInUserId).startsWith('Error')) {
-        repairLogs.push('Cannot run repair: User not authenticated');
-      } else {
-        repairLogs.push(`Starting repair for user: ${loggedInUserId}`);
-        const { data: sentMains, error: fetchErr } = await supabase
-          .from('emails')
-          .select('*')
-          .eq('user_id', loggedInUserId)
-          .eq('is_followup', false)
-          .eq('status', 'sent');
-
-        if (fetchErr) {
-          repairLogs.push(`Fetch sent mains error: ${fetchErr.message}`);
-        } else {
-          repairLogs.push(`Found ${sentMains.length} sent main emails`);
-          const followupsToInsert = [];
-
-          for (const email of sentMains) {
-            const hasFollowupData = email.followup_data && (Array.isArray(email.followup_data) || (typeof email.followup_data === 'object' && Array.isArray(email.followup_data.steps)));
-            if (!hasFollowupData) {
-              repairLogs.push(`Email ${email.id} skipped: no followup data`);
-              continue;
-            }
-
-            // Check if followups already exist for this email/recipient
-            const { data: existingFups, error: fupErr } = await supabase
-              .from('emails')
-              .select('id')
-              .eq('campaign_id', email.campaign_id)
-              .eq('to_email', email.to_email)
-              .eq('is_followup', true);
-
-            if (fupErr) {
-              repairLogs.push(`Error checking existing followups for ${email.to_email}: ${fupErr.message}`);
-              continue;
-            }
-
-            if (existingFups && existingFups.length > 0) {
-              repairLogs.push(`Email ${email.id} to ${email.to_email} skipped: ${existingFups.length} followups already exist`);
-              continue;
-            }
-
-            const steps = Array.isArray(email.followup_data)
-              ? email.followup_data
-              : (email.followup_data.steps || []);
-            const recipientTz = (typeof email.followup_data === 'object' && email.followup_data.timezone)
-              ? email.followup_data.timezone
-              : 'Asia/Kolkata';
-
-            repairLogs.push(`Email ${email.id} to ${email.to_email}: spawning ${steps.length} steps in tz ${recipientTz}`);
-
-            for (const step of steps) {
-              const stepTz = step.timezone || recipientTz;
-              const sendAt = await getUTCFromTimezone(step.dayOffset, step.time, stepTz, email.sent_at);
-
-              followupsToInsert.push({
-                campaign_id: email.campaign_id,
-                user_id: email.user_id,
-                to_email: email.to_email,
-                cc_email: email.cc_email,
-                subject: step.subject || email.subject,
-                body: step.body || email.body,
-                thread_id: email.thread_id,
-                rfc_message_id: email.rfc_message_id,
-                scheduled_at: sendAt.toISOString(),
-                status: 'pending',
-                is_followup: true
-              });
-              spawnedCount++;
-            }
-          }
-
-          if (followupsToInsert.length > 0) {
-            const { error: insertErr } = await supabase.from('emails').insert(followupsToInsert);
-            if (insertErr) {
-              repairLogs.push(`Insert error: ${insertErr.message}`);
-            } else {
-              repairLogs.push(`Successfully inserted ${followupsToInsert.length} follow-up emails`);
-            }
-          } else {
-            repairLogs.push('No followups to insert');
-          }
-        }
-      }
-    }
-
-    // Map samples to avoid large bodies/HTML causing truncation
-    const miniEmailsSample = (emails || []).map(e => ({
-      id: e.id,
-      campaign_id: e.campaign_id,
-      user_id: e.user_id,
-      status: e.status,
-      is_followup: e.is_followup,
-      to_email: e.to_email,
-      sent_at: e.sent_at
-    }));
+    if (error) throw error;
 
     res.status(200).json({
-      supabase_url: dbUrl,
-      supabase_key_length: dbKeyLength,
-      jwt_secret_configured: !!jwtSecret,
-      logged_in_user_id: loggedInUserId,
-      last_cron_run: global.lastCronRun || null,
       server_time_utc: new Date().toISOString(),
-      pending_emails_all: pendingAll || [],
-      pending_emails_all_error: pendingAllErr ? pendingAllErr.message : null,
-      users_map: usersMap || [],
-      dipsik_emails: dipsikEmails || [],
-      campaigns_user_ids: campaignsUserIds,
-      emails_user_ids: emailsUserIds,
-      global_repair_candidates_count: globalCandidatesCount,
-      reschedule_logs: rescheduleLogs,
-      repair_executed: req.query.run_repair === 'true',
-      repair_spawned_count: spawnedCount,
-      repair_logs: repairLogs,
-      campaigns_error: campErr ? campErr.message : null,
-      campaigns_count: campaigns ? campaigns.length : 0,
-      campaigns_sample: campaigns || [],
-      emails_error: emailErr ? emailErr.message : null,
-      emails_count: emails ? emails.length : 0,
-      emails_sample: miniEmailsSample
+      last_cron_run: global.lastCronRun || null,
+      unsent_emails: unsent || []
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Diagnostic error:', err);
+    res.status(500).json({ error: 'Failed to load diagnostics' });
   }
 });
 

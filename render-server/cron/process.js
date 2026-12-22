@@ -2,6 +2,9 @@ const { supabase } = require('../lib/supabase');
 const { refreshAccessToken, sendEmail, checkForReply } = require('../lib/gmail');
 const { getUTCFromTimezone } = require('../lib/timezone');
 
+const REPLY_CHECK_RETRY_MINUTES = 15;
+const REPLY_CHECK_MAX_ATTEMPTS = 20;
+
 /**
  * Process the email queue.
  * On Render (no 10-second timeout), we can safely process up to 100 emails per batch.
@@ -92,6 +95,7 @@ async function processEmailQueue() {
     // 5. Process each email sequentially to strictly obey Gmail API rate limits
     let successCount = 0;
     let failCount = 0;
+    const repliedThreads = new Set();
 
     for (const email of pendingEmails) {
       const accessToken = accessTokenMap[email.user_id];
@@ -104,12 +108,30 @@ async function processEmailQueue() {
       }
 
       try {
-        // If it's a followup, check for reply first
-        if (email.is_followup && email.thread_id) {
-          const replied = await checkForReply(accessToken, email.thread_id, user.email);
+        // A follow-up is only sent once Gmail has confirmed there is no reply
+        if (email.is_followup) {
+          if (!email.thread_id) {
+            await markEmailFailed(email.id, 'Not sent: no Gmail thread to check for a reply');
+            failCount++;
+            continue;
+          }
+
+          const threadKey = `${email.user_id}:${email.thread_id}`;
+          let replied = repliedThreads.has(threadKey);
+          if (!replied) {
+            try {
+              replied = await checkForReply(accessToken, email.thread_id, user.email);
+            } catch (checkErr) {
+              console.error(`Reply check failed for email ${email.id}, holding it:`, checkErr.message);
+              if (await holdFollowup(email, checkErr)) failCount++;
+              continue;
+            }
+          }
+
           if (replied) {
-            await supabase.from('emails').update({ status: 'skipped_replied' }).eq('id', email.id);
-            continue; // Skip sending
+            repliedThreads.add(threadKey);
+            await stopFollowups(email);
+            continue;
           }
         }
 
@@ -130,6 +152,7 @@ async function processEmailQueue() {
         const { error: updateErr } = await supabase.from('emails').update({
           status: 'sent',
           sent_at: new Date().toISOString(),
+          error: null,
           thread_id: result.threadId,
           rfc_message_id: result.rfcMessageId || result.id
         }).eq('id', email.id);
@@ -218,25 +241,68 @@ async function markEmailFailed(id, errorMsg) {
 }
 
 /**
- * Requeue emails stranded in 'processing'.
- * Safe to run at server startup: this is a single-instance server, so no batch can be
- * in flight while booting — any 'processing' row is an orphan from a crashed/restarted batch.
+ * Put a follow-up back in the queue because its reply check failed.
+ * Returns true if it was given up on instead. The attempt count lives in `error`.
  */
-async function recoverOrphanedProcessing() {
+async function holdFollowup(email, checkErr) {
+  const attempt = Number((email.error || '').match(/^Reply check failed \((\d+)\)/)?.[1] || 0) + 1;
+  const threadGone = Number(checkErr.code || checkErr.status) === 404;
+
+  if (threadGone || attempt >= REPLY_CHECK_MAX_ATTEMPTS) {
+    await markEmailFailed(email.id, `Not sent: could not check for a reply (${checkErr.message})`);
+    return true;
+  }
+
+  await supabase.from('emails').update({
+    status: 'pending',
+    scheduled_at: new Date(Date.now() + REPLY_CHECK_RETRY_MINUTES * 60 * 1000).toISOString(),
+    error: `Reply check failed (${attempt}): ${checkErr.message}`
+  }).eq('id', email.id);
+  return false;
+}
+
+/** Skip this follow-up and every other one still queued for the same thread. */
+async function stopFollowups(email) {
+  await supabase.from('emails')
+    .update({ status: 'skipped_replied', error: null })
+    .eq('id', email.id);
+
+  const { error } = await supabase.from('emails')
+    .update({ status: 'skipped_replied', error: null })
+    .eq('user_id', email.user_id)
+    .eq('thread_id', email.thread_id)
+    .eq('is_followup', true)
+    .in('status', ['pending', 'paused']);
+  if (error) console.error(`Failed to stop remaining follow-ups for thread ${email.thread_id}:`, error.message);
+}
+
+const ORPHAN_GRACE_MS = 15 * 60 * 1000;
+
+/**
+ * Requeue emails stranded in 'processing' by a crash.
+ * During a deploy the previous instance can still be sending when this one boots, so
+ * only rows that were 'processing' at boot and still are after the grace period qualify.
+ */
+async function recoverOrphanedProcessing(graceMs = ORPHAN_GRACE_MS) {
+  const { data: atBoot, error: readErr } = await supabase
+    .from('emails')
+    .select('id')
+    .eq('status', 'processing');
+  if (readErr) throw readErr;
+  if (!atBoot || atBoot.length === 0) return { recovered: 0 };
+
+  await new Promise(resolve => setTimeout(resolve, graceMs));
+
   const { data, error } = await supabase
     .from('emails')
     .update({ status: 'pending' })
+    .in('id', atBoot.map(e => e.id))
     .eq('status', 'processing')
     .select('id');
+  if (error) throw error;
 
-  if (error) {
-    console.error('Failed to recover orphaned processing emails:', error.message);
-    return { recovered: 0, error: error.message };
-  }
   const recovered = data ? data.length : 0;
-  if (recovered > 0) {
-    console.log(`Recovered ${recovered} emails stuck in 'processing' back to 'pending'`);
-  }
+  if (recovered > 0) console.log(`Recovered ${recovered} emails stuck in 'processing' back to 'pending'`);
   return { recovered };
 }
 

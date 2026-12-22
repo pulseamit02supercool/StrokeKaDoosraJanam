@@ -156,58 +156,50 @@ async function sendEmail(accessToken, to, subject, bodyHtml, threadId = null, re
   }
 }
 
+/**
+ * True only for messages a machine clearly sent (out-of-office, bounces, no-reply).
+ * Precedence: list/bulk and X-Auto-Response-Suppress are deliberately not used:
+ * some mail systems and Google Groups add them to replies written by people.
+ */
+function isAutomatedMessage(getHeader, fromAddress) {
+  const autoSubmitted = getHeader('auto-submitted').toLowerCase().trim();
+  if (autoSubmitted && !autoSubmitted.startsWith('no')) return true;
+  if (getHeader('x-autoreply') || getHeader('x-autorespond')) return true;
+  if (getHeader('precedence').toLowerCase().trim() === 'auto_reply') return true;
+  if (/^(automatic reply|auto-reply|autoreply|out of office)\b/i.test(getHeader('subject').trim())) return true;
+  return /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply)@/.test(fromAddress);
+}
+
+/**
+ * Whether someone other than the sender has replied in the thread.
+ * Throws if Gmail cannot be read: callers must not treat that as "no reply".
+ */
 async function checkForReply(accessToken, threadId, senderEmail) {
   const oAuth2Client = new google.auth.OAuth2();
   oAuth2Client.setCredentials({ access_token: accessToken });
   const gmail = google.gmail({ version: 'v1', auth: oAuth2Client });
 
-  try {
-    const res = await gmail.users.threads.get({
-      userId: 'me',
-      id: threadId
-    }, GMAIL_TIMEOUT);
+  const res = await gmail.users.threads.get({
+    userId: 'me',
+    id: threadId,
+    format: 'metadata'
+  }, GMAIL_TIMEOUT);
 
-    const messages = res.data.messages;
-    if (!messages || messages.length <= 1) return false;
+  const sender = (senderEmail || '').toLowerCase();
 
-    // Check if any message after the first one is from someone else
-    // and looks like a human reply (ignore auto-generated responses).
-    for (let i = 1; i < messages.length; i++) {
-      const msg = messages[i];
-      const headers = msg.payload.headers;
-      const fromHeader = headers.find(h => h.name.toLowerCase() === 'from');
-      const autoSubmitted = (headers.find(h => h.name.toLowerCase() === 'auto-submitted')?.value || '').toLowerCase();
-      const precedence = (headers.find(h => h.name.toLowerCase() === 'precedence')?.value || '').toLowerCase();
-      const xAutoResponseSuppress = (headers.find(h => h.name.toLowerCase() === 'x-auto-response-suppress')?.value || '').toLowerCase();
-      const fromVal = (fromHeader?.value || '').toLowerCase();
-      const senderVal = (senderEmail || '').toLowerCase();
+  return (res.data.messages || []).slice(1).some(msg => {
+    const labels = msg.labelIds || [];
+    if (labels.includes('SENT') || labels.includes('DRAFT')) return false;
 
-      // Ignore user's own sent messages (Gmail labels all sent mail with 'SENT')
-      if (msg.labelIds && msg.labelIds.includes('SENT')) continue;
+    const headers = msg.payload?.headers || [];
+    const getHeader = name => headers.find(h => h.name.toLowerCase() === name)?.value || '';
 
-      if (!fromVal || (senderVal && fromVal.includes(senderVal))) continue;
+    const from = getHeader('from').toLowerCase();
+    const fromAddress = (from.match(/<([^<>]+)>\s*$/)?.[1] || from).trim();
+    if (!fromAddress || fromAddress === sender) return false;
 
-      const looksAuto =
-        autoSubmitted.includes('auto') ||
-        precedence.includes('bulk') ||
-        precedence.includes('list') ||
-        precedence.includes('junk') ||
-        xAutoResponseSuppress.length > 0 ||
-        fromVal.includes('no-reply') ||
-        fromVal.includes('noreply') ||
-        fromVal.includes('do-not-reply') ||
-        fromVal.includes('mailer-daemon') ||
-        fromVal.includes('postmaster');
-
-      if (!looksAuto) {
-        return true; // Human reply detected
-      }
-    }
-    return false;
-  } catch (err) {
-    console.error('Error checking for reply:', err);
-    return false;
-  }
+    return !isAutomatedMessage(getHeader, fromAddress);
+  });
 }
 
 module.exports = {
